@@ -34,7 +34,7 @@ directory outside the view is not created.
 |---------------------------------------------------------------------------------------|------------------------------------------------------------------------|
 | [`sync_to`](#sshdol.ops.sync_to)(store, target, \*[, subdir]) | Rsync `store`'s remote tree (or its `subdir`) into the local `target`. |
 
-### sshdol.ops.mkdir(store, path, , exist_ok=False)
+### sshdol.ops.mkdir(store, path, `*`, exist_ok=False)
 
 Create directory `path` (a key of `store`) on the server.
 
@@ -59,7 +59,7 @@ raises its own error, as `key_in_scope` does (see its limits).
 * **Return type:**
   [`None`](https://docs.python.org/3/builtins/constants.html#None)
 
-### sshdol.ops.sync_to(store, target, , subdir=None, \*\*kwargs)
+### sshdol.ops.sync_to(store, target, `*`, subdir=None, \*\*kwargs)
 
 Rsync `store`’s remote tree (or its `subdir`) into the local `target`.
 

@@ -55,7 +55,7 @@ isn’t in either the system or local `.HostKeys` object.  To accept
 the key, simply return.  To reject, raised an exception (which will
 be passed to the calling application).
 
-### *class* sshdol.base.SshFiles(host=None, , user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
+### *class* sshdol.base.SshFiles(host=None, `*`, user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
 
 Bases: [`SshFilesReader`](#sshdol.base.SshFilesReader), [`MutableMapping`](https://docs.python.org/3/library/collections.abc.html#collections.abc.MutableMapping)
 
@@ -92,7 +92,7 @@ rsync is scoped by `rootdir`, not by any key view, so called through a `dol`
 wrapper this method copied files the view hides and `--delete` pruned the wrong
 tree (i2mint/sshdol#6).
 
-### *class* sshdol.base.SshFilesReader(host=None, , user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
+### *class* sshdol.base.SshFilesReader(host=None, `*`, user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
 
 Bases: [`Mapping`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping)
 
@@ -119,13 +119,13 @@ Access nested files with path-based keys
 >>> content = s["path/to/nested/file.txt"]
 ```
 
-### *class* sshdol.base.SshTextFiles(host=None, , user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
+### *class* sshdol.base.SshTextFiles(host=None, `*`, user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
 
 Bases: [`SshFiles`](#sshdol.base.SshFiles)
 
 Read-write interface to text files on a remote SSH server.
 
-### *class* sshdol.base.SshTextFilesReader(host=None, , user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
+### *class* sshdol.base.SshTextFilesReader(host=None, `*`, user=None, password=None, url=None, port=22, key_filename=None, rootdir='.', include_hidden=False, include_directories=True, dir_access=True, encoding=None, max_levels=0, create_dirs=False, strict_contains=False, allow_escape=False, missing_host_key_policy=None, \_pinned_host_key=None)
 
 Bases: [`SshFilesReader`](#sshdol.base.SshFilesReader)
 
@@ -141,15 +141,15 @@ A scope-wide operation was given a `dol`-wrapped store or target (i2mint/sshdol#
 
 Whether a (normalized, `/`-separated) key path points outside the root.
 
-* **Return type:**
-  [`bool`](https://docs.python.org/3/builtins/functions.html#bool)
-
 ```pycon
 >>> escapes_root('a/b.txt'), escapes_root('a/../b'), escapes_root('')
 (False, False, False)
 >>> escapes_root('..'), escapes_root('a/../../b'), escapes_root('/etc/x')
 (True, True, True)
 ```
+
+* **Return type:**
+  [`bool`](https://docs.python.org/3/builtins/functions.html#bool)
 
 ### sshdol.base.get_ssh_config_for_host(host)
 
@@ -166,9 +166,6 @@ Get SSH configuration for a specific host from the SSH config file.
 
 Whether an absolute, symlink-free `real_path` is `real_root` or below it.
 
-* **Return type:**
-  [`bool`](https://docs.python.org/3/builtins/functions.html#bool)
-
 ```pycon
 >>> is_within('/srv/data/a/b', '/srv/data'), is_within('/srv/data', '/srv/data')
 (True, True)
@@ -177,6 +174,9 @@ Whether an absolute, symlink-free `real_path` is `real_root` or below it.
 >>> is_within('/anything', '/')
 True
 ```
+
+* **Return type:**
+  [`bool`](https://docs.python.org/3/builtins/functions.html#bool)
 
 ### sshdol.base.known_hosts_files(ssh_config=None)
 
@@ -190,13 +190,13 @@ Only existing files are returned.
 
 Version of the local `rsync` as a tuple, `()` if it cannot be determined.
 
-* **Return type:**
-  [`tuple`](https://docs.python.org/3/builtins/stdtypes.html#tuple)[[`int`](https://docs.python.org/3/builtins/functions.html#int), [`...`](https://docs.python.org/3/builtins/constants.html#Ellipsis)]
-
 ```pycon
 >>> local_rsync_version() == () or len(local_rsync_version()) >= 2
 True
 ```
+
+* **Return type:**
+  [`tuple`](https://docs.python.org/3/builtins/stdtypes.html#tuple)[[`int`](https://docs.python.org/3/builtins/functions.html#int), [`...`](https://docs.python.org/3/builtins/constants.html#Ellipsis)]
 
 ### sshdol.base.normalize_path(path)
 

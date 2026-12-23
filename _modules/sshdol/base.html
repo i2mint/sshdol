@@ -6,10 +6,11 @@
 <link rel="alternate" type="text/markdown" href="base.html.md">
 <link rel="describedby" href="../../llms.txt" type="text/markdown"><link rel="index" title="Index" href="../../genindex.html"><link rel="search" title="Search" href="../../search.html">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>sshdol.base - sshdol</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d75fae25" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../../_static/sphinx_autodoc_typehints.css?v=057ac668" />
     <link rel="stylesheet" type="text/css" href="../../_static/copybutton.css?v=76b2166b" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo-extensions.css?v=8dab3a3b" />
     
@@ -644,7 +645,7 @@
 
 <span class="sd">    """</span>
 
-    <span class="n">__default_encoding</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">_default_encoding</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -727,7 +728,7 @@
         <span class="p">}</span>
 
         <span class="c1"># Store configuration options</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_encoding</span> <span class="o">=</span> <span class="n">encoding</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">__default_encoding</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_encoding</span> <span class="o">=</span> <span class="n">encoding</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_default_encoding</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span> <span class="o">=</span> <span class="n">max_levels</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_create_dirs</span> <span class="o">=</span> <span class="n">create_dirs</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_strict_contains</span> <span class="o">=</span> <span class="n">strict_contains</span>
@@ -1574,7 +1575,7 @@
 <span class="sd">    Read-only interface to text files on a remote SSH server.</span>
 <span class="sd">    """</span>
 
-    <span class="n">__default_encoding</span> <span class="o">=</span> <span class="n">DFLT_ENCODING_FOR_TEXT_FILES</span></div>
+    <span class="n">_default_encoding</span> <span class="o">=</span> <span class="n">DFLT_ENCODING_FOR_TEXT_FILES</span></div>
 
 
 
@@ -1585,7 +1586,7 @@
 <span class="sd">    Read-write interface to text files on a remote SSH server.</span>
 <span class="sd">    """</span>
 
-    <span class="n">__default_encoding</span> <span class="o">=</span> <span class="n">DFLT_ENCODING_FOR_TEXT_FILES</span></div>
+    <span class="n">_default_encoding</span> <span class="o">=</span> <span class="n">DFLT_ENCODING_FOR_TEXT_FILES</span></div>
 
 </pre></div>
         </article>
@@ -1615,7 +1616,7 @@
       
     </aside>
   </div>
-</div><script src="../../_static/documentation_options.js?v=832ae8cf"></script>
+</div><script src="../../_static/documentation_options.js?v=2a6a9ca9"></script>
     <script src="../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

@@ -1,39 +1,39 @@
 {
   "schema_version": 1,
-  "built_at": "2026-10-13T12:19:46Z",
+  "built_at": "2026-12-23T15:48:13Z",
   "package": {
     "name": "sshdol",
-    "version": "0.0.14",
+    "version": "0.0.15",
     "display_name": "sshdol",
     "source": "pyproject.toml"
   },
   "git": {
     "available": true,
-    "commit": "fe8c308eb4d29f590f58e725174995aebc62ab0d",
-    "short_commit": "fe8c308",
+    "commit": "6ca061c0a2ba7859a934dc0bbd6885246a278f03",
+    "short_commit": "6ca061c",
     "branch": "master",
     "tags": [],
     "dirty": false,
     "remote_url": "https://github.com/i2mint/sshdol",
-    "commit_url": "https://github.com/i2mint/sshdol/commit/fe8c308eb4d29f590f58e725174995aebc62ab0d",
+    "commit_url": "https://github.com/i2mint/sshdol/commit/6ca061c0a2ba7859a934dc0bbd6885246a278f03",
     "error": null
   },
   "ci": {
     "provider": "github",
     "repository": "i2mint/sshdol",
-    "sha": "fe8c308eb4d29f590f58e725174995aebc62ab0d",
+    "sha": "6ca061c0a2ba7859a934dc0bbd6885246a278f03",
     "sha_in_history": true,
     "ref": "refs/heads/master",
     "ref_name": "master",
-    "run_id": "38396323270",
-    "run_url": "https://github.com/i2mint/sshdol/actions/runs/38396323270",
+    "run_id": "51372967615",
+    "run_url": "https://github.com/i2mint/sshdol/actions/runs/51372967615",
     "server_url": "https://github.com"
   },
   "tools": {
-    "epythet": "0.2.15",
-    "sphinx": "9.1.0",
+    "epythet": "0.2.28",
+    "sphinx": "9.1.1",
     "docutils": "0.22.4",
-    "python": "3.12.15"
+    "python": "3.12.16"
   },
   "config": {
     "theme": "auto",
@@ -60,14 +60,16 @@
   },
   "pypi": {
     "checked": true,
-    "latest": "0.0.14",
-    "relation": "same",
+    "latest": "0.0.16",
+    "relation": "behind",
     "error": null
   },
-  "reproduce": "git clone https://github.com/i2mint/sshdol && cd sshdol\ngit checkout fe8c308eb4d29f590f58e725174995aebc62ab0d\npip install \"epythet==0.2.15\"\nepythet quickstart . --ignore tests/ scrap/ examples/",
+  "reproduce": "git clone https://github.com/i2mint/sshdol && cd sshdol\ngit checkout 6ca061c0a2ba7859a934dc0bbd6885246a278f03\npip install \"epythet==0.2.28\"\nepythet quickstart . --ignore tests/ scrap/ examples/",
   "warnings": [],
   "alignment": {
-    "aligned": true,
-    "notes": []
+    "aligned": false,
+    "notes": [
+      "The documented version (0.0.15) is behind the latest release on PyPI (0.0.16): `pip install sshdol` gives newer code than these docs describe."
+    ]
   }
 }

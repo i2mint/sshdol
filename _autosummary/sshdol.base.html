@@ -9,10 +9,11 @@
 <link rel="alternate" type="text/markdown" href="sshdol.base.html.md">
 <link rel="describedby" href="llms.txt"><link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="sshdol.ops" href="sshdol.ops.html"><link rel="prev" title="sshdol" href="sshdol.html">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>sshdol.base - sshdol</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d75fae25" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/sphinx_autodoc_typehints.css?v=057ac668" />
     <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
     
@@ -428,17 +429,17 @@ tree (i2mint/sshdol#6).</p>
 <dt class="sig sig-object py" id="sshdol.base.escapes_root">
 <span class="sig-prename descclassname"><span class="pre">sshdol.base.</span></span><span class="sig-name descname"><span class="pre">escapes_root</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/sshdol/base.html#escapes_root"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#sshdol.base.escapes_root" title="Link to this definition">¶</a></dt>
 <dd><p>Whether a (normalized, <code class="docutils literal notranslate"><span class="pre">/</span></code>-separated) key path points outside the root.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></a></span></p>
-</dd>
-</dl>
 <div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">escapes_root</span><span class="p">(</span><span class="s1">'a/b.txt'</span><span class="p">),</span> <span class="n">escapes_root</span><span class="p">(</span><span class="s1">'a/../b'</span><span class="p">),</span> <span class="n">escapes_root</span><span class="p">(</span><span class="s1">''</span><span class="p">)</span>
 <span class="go">(False, False, False)</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">escapes_root</span><span class="p">(</span><span class="s1">'..'</span><span class="p">),</span> <span class="n">escapes_root</span><span class="p">(</span><span class="s1">'a/../../b'</span><span class="p">),</span> <span class="n">escapes_root</span><span class="p">(</span><span class="s1">'/etc/x'</span><span class="p">)</span>
 <span class="go">(True, True, True)</span>
 </pre></div>
 </div>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></a></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py function">
@@ -462,11 +463,6 @@ tree (i2mint/sshdol#6).</p>
 <dt class="sig sig-object py" id="sshdol.base.is_within">
 <span class="sig-prename descclassname"><span class="pre">sshdol.base.</span></span><span class="sig-name descname"><span class="pre">is_within</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">real_path</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">real_root</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/sshdol/base.html#is_within"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#sshdol.base.is_within" title="Link to this definition">¶</a></dt>
 <dd><p>Whether an absolute, symlink-free <code class="docutils literal notranslate"><span class="pre">real_path</span></code> is <code class="docutils literal notranslate"><span class="pre">real_root</span></code> or below it.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></a></span></p>
-</dd>
-</dl>
 <div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">is_within</span><span class="p">(</span><span class="s1">'/srv/data/a/b'</span><span class="p">,</span> <span class="s1">'/srv/data'</span><span class="p">),</span> <span class="n">is_within</span><span class="p">(</span><span class="s1">'/srv/data'</span><span class="p">,</span> <span class="s1">'/srv/data'</span><span class="p">)</span>
 <span class="go">(True, True)</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">is_within</span><span class="p">(</span><span class="s1">'/srv/data2/a'</span><span class="p">,</span> <span class="s1">'/srv/data'</span><span class="p">),</span> <span class="n">is_within</span><span class="p">(</span><span class="s1">'/etc'</span><span class="p">,</span> <span class="s1">'/srv/data'</span><span class="p">)</span>
@@ -475,6 +471,11 @@ tree (i2mint/sshdol#6).</p>
 <span class="go">True</span>
 </pre></div>
 </div>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></a></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py function">
@@ -490,15 +491,15 @@ Only existing files are returned.</p>
 <dt class="sig sig-object py" id="sshdol.base.local_rsync_version">
 <span class="sig-prename descclassname"><span class="pre">sshdol.base.</span></span><span class="sig-name descname"><span class="pre">local_rsync_version</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/sshdol/base.html#local_rsync_version"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#sshdol.base.local_rsync_version" title="Link to this definition">¶</a></dt>
 <dd><p>Version of the local <code class="docutils literal notranslate"><span class="pre">rsync</span></code> as a tuple, <code class="docutils literal notranslate"><span class="pre">()</span></code> if it cannot be determined.</p>
+<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">local_rsync_version</span><span class="p">()</span> <span class="o">==</span> <span class="p">()</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">local_rsync_version</span><span class="p">())</span> <span class="o">&gt;=</span> <span class="mi">2</span>
+<span class="go">True</span>
+</pre></div>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">tuple</span></code></a>[<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></a>, <a class="reference external" href="https://docs.python.org/3/builtins/constants.html#Ellipsis" title="(in Python v3.15)"><code class="xref py py-data docutils literal notranslate"><span class="pre">...</span></code></a>]</span></p>
 </dd>
 </dl>
-<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">local_rsync_version</span><span class="p">()</span> <span class="o">==</span> <span class="p">()</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">local_rsync_version</span><span class="p">())</span> <span class="o">&gt;=</span> <span class="mi">2</span>
-<span class="go">True</span>
-</pre></div>
-</div>
 </dd></dl>
 
 <dl class="py function">
@@ -656,7 +657,7 @@ A key that <em>changed</em> is always refused by paramiko.</p>
       
     </aside>
   </div>
-</div><script src="../_static/documentation_options.js?v=832ae8cf"></script>
+</div><script src="../_static/documentation_options.js?v=2a6a9ca9"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
