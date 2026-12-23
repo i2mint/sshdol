@@ -363,7 +363,7 @@ class SshFilesReader(Mapping):
 
     """
 
-    __default_encoding = None
+    _default_encoding = None
 
     def __init__(
         self,
@@ -446,7 +446,7 @@ class SshFilesReader(Mapping):
         }
 
         # Store configuration options
-        self._encoding = encoding or self.__default_encoding
+        self._encoding = encoding or self._default_encoding
         self._max_levels = max_levels
         self._create_dirs = create_dirs
         self._strict_contains = strict_contains
@@ -1281,7 +1281,7 @@ class SshTextFilesReader(SshFilesReader):
     Read-only interface to text files on a remote SSH server.
     """
 
-    __default_encoding = DFLT_ENCODING_FOR_TEXT_FILES
+    _default_encoding = DFLT_ENCODING_FOR_TEXT_FILES
 
 
 class SshTextFiles(SshFiles):
@@ -1289,4 +1289,4 @@ class SshTextFiles(SshFiles):
     Read-write interface to text files on a remote SSH server.
     """
 
-    __default_encoding = DFLT_ENCODING_FOR_TEXT_FILES
+    _default_encoding = DFLT_ENCODING_FOR_TEXT_FILES
