@@ -4,8 +4,8 @@ No SSH server needed: the "server" is a local folder. The SFTP calls and the rem
 are the real ones, run here."""
 
 import errno
+import functools
 import os
-import posixpath
 import shutil
 import socket
 import subprocess
@@ -15,6 +15,7 @@ import paramiko
 import pytest
 
 from sshdol.base import SshFiles
+from sshdol.ops import mkdir
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("find") is None,
@@ -40,25 +41,73 @@ class _Out:
         return self._data
 
 
+class _In:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def _as_the_server_says(error):
+    """The errors that paramiko makes of an OpenSSH server's answers"""
+    if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+        return OSError(errno.ENOENT, "No such file")
+    if error.errno in (errno.EACCES, errno.EPERM):
+        return OSError(errno.EACCES, "Permission denied")
+    return OSError("Bad message" if error.errno == errno.ENAMETOOLONG else "Failure")
+
+
+def _request(method):
+    """One SFTP request"""
+
+    @functools.wraps(method)
+    def request(self, path, *args):
+        self.requests += 1
+        if self.requests == self.lost_at:
+            self.lose()
+            if self.lost_as == "in the middle":
+                raise paramiko.SSHException("Server connection dropped")
+        if not self.up:
+            raise OSError("Socket is closed")
+        path = os.path.join(self.root, path)
+        if any(
+            os.path.normpath(path) == d or path.startswith(d + "/") for d in self.denied
+        ):
+            raise OSError(errno.EACCES, "Permission denied")
+        try:
+            return method(self, path, *args)
+        except OSError as error:
+            raise _as_the_server_says(error)
+
+    return request
+
+
 class _Server:
     """Both the SSH client and its SFTP client, over a local folder."""
 
     def __init__(self, root):
         self.root = str(root)
         self.up = True
+        self.requests, self.lost_at, self.lost_as = 0, None, "before"
+        self.stdin = None
         self.commands = []
         self.answer = None  # what a remote command gives, instead of running it
         self.denied = set()  # paths that the server refuses to read
+
+    def lose(self):
+        self.up = False
 
     # -- the SSH client
     def get_transport(self):
         return self
 
     def is_active(self):
-        return self.up
+        return self.up or self.lost_as == "only the channel"
 
     def get_channel(self):
-        return _Channel()
+        channel = _Channel()
+        channel.closed = not self.up and self.lost_as == "only the channel"
+        return channel
 
     def exec_command(self, cmd):
         if not self.up:
@@ -71,50 +120,54 @@ class _Server:
             data, status = done.stdout, done.returncode
         else:
             data, status = self.answer
-        return None, _Out(data, status), None
+        self.stdin = _In()
+        return self.stdin, _Out(data, status), None
 
     def close(self):
         pass
 
     # -- the SFTP client
-    def _local(self, path):
-        if not self.up:
-            raise OSError("Socket is closed")
-        path = posixpath.join(self.root, path)
-        if any(path == d or path.startswith(d + "/") for d in self.denied):
-            raise OSError(errno.EACCES, "Permission denied")
-        return path
-
+    @_request
     def stat(self, path):
-        return paramiko.SFTPAttributes.from_stat(os.stat(self._local(path)))
+        return paramiko.SFTPAttributes.from_stat(os.stat(path))
 
+    @_request
     def lstat(self, path):
-        return paramiko.SFTPAttributes.from_stat(os.lstat(self._local(path)))
+        return paramiko.SFTPAttributes.from_stat(os.lstat(path))
 
+    @_request
     def normalize(self, path):
-        return os.path.realpath(self._local(path), strict=True)
+        return os.path.realpath(path, strict=True)
 
+    @_request
     def readlink(self, path):
-        return os.readlink(self._local(path))
+        return os.readlink(path)
 
     def listdir(self, path):
         return [a.filename for a in self.listdir_attr(path)]
 
+    @_request
     def listdir_attr(self, path):
-        folder = self._local(path)
         return [
-            paramiko.SFTPAttributes.from_stat(os.lstat(os.path.join(folder, n)), n)
-            for n in sorted(os.listdir(folder))
+            paramiko.SFTPAttributes.from_stat(os.lstat(os.path.join(path, n)), n)
+            for n in sorted(os.listdir(path))
         ]
 
+    @_request
     def file(self, path, mode):
-        return open(self._local(path), mode)
+        return open(path, mode)
 
+    @_request
+    def mkdir(self, path):
+        os.mkdir(path)
+
+    @_request
     def remove(self, path):
-        os.remove(self._local(path))
+        os.remove(path)
 
+    @_request
     def rmdir(self, path):
-        os.rmdir(self._local(path))
+        os.rmdir(path)
 
 
 def _store(root, **options):
@@ -257,7 +310,7 @@ def test_an_empty_folder_is_empty(tmp_path):
 def test_a_listing_that_stops_part_way_is_an_error(root):
     s, server = _store(root)
     for status in (137, -1):  # killed; no status, as when the connection drops
-        server.answer = (b"f\ta.txt\n", status)
+        server.answer = (b"\0f\ta.txt\0", status)
         with pytest.raises(OSError, match="part-way"):
             list(s)
         with pytest.raises(OSError, match="part-way"):
@@ -266,7 +319,7 @@ def test_a_listing_that_stops_part_way_is_an_error(root):
 
 def test_a_sub_folder_that_cannot_be_read_is_listed_with_a_warning(root):
     s, server = _store(root)
-    server.answer = (b"f\ta.txt\nd\td\n", 1)  # GNU find goes on, and exits with 1
+    server.answer = (b"\0f\ta.txt\0d\td\0", 1)  # GNU find goes on, and exits with 1
     with pytest.warns(UserWarning, match="could be read"):
         assert list(s) == ["a.txt", "d/"]
     server.answer, server.denied = NO_GNU_FIND, {str(root / "d")}
@@ -292,3 +345,154 @@ def test_a_folder_that_cannot_be_listed_is_not_deleted(root, monkeypatch):
     with pytest.raises(KeyError, match="timed out"):
         del s["d"]
     assert (root / "d").is_dir()
+
+
+def _set(key):
+    def set_(s):
+        s[key] = b"new"
+
+    return set_
+
+
+OPERATIONS = {
+    "list": list,
+    "len": len,
+    "in": lambda s: "d/b.txt" in s,
+    "in, absent": lambda s: "d/no.txt" in s,
+    "in, absent folder": lambda s: "no/no.txt" in s,
+    "in, dangling link": lambda s: "to_nothing" in s,
+    "get": lambda s: s.get("d/b.txt"),
+    "get, absent": lambda s: s.get("d/no.txt"),
+    "set": _set("a.txt"),
+    "set, new folders": _set("d/n/m/new.txt"),
+    "pop": lambda s: s.pop("a.txt", None),
+    "del, folder": lambda s: s.__delitem__("d"),
+    "mkdir": lambda s: mkdir(s, "d/n/m"),
+}
+
+
+@pytest.mark.parametrize("lost_as", ["before", "in the middle", "only the channel"])
+@pytest.mark.parametrize("allow_escape", [False, True])
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_a_connection_lost_at_any_request_is_said(
+    tmp_path, operation, allow_escape, lost_as
+):
+    """Each operation is run once for each of its requests, which finds the connection gone"""
+    for lost_at in range(1, 50):
+        root = tmp_path / str(lost_at)
+        (root / "d").mkdir(parents=True)
+        (root / "a.txt").write_bytes(b"a")
+        (root / "d" / "b.txt").write_bytes(b"b")
+        (root / "to_nothing").symlink_to("gone")
+        s, server = _store(root, allow_escape=allow_escape, create_dirs=True)
+        server.answer = NO_GNU_FIND
+        server.lost_at, server.lost_as = lost_at, lost_as
+        try:
+            OPERATIONS[operation](s)
+        except (ConnectionError, paramiko.SSHException):
+            assert not server.up
+        except OSError as error:  # paramiko's own, not translated into an answer
+            assert not server.up and "closed" in str(error)
+        except KeyError:
+            assert server.up  # e.g. the folder is not empty
+        else:
+            assert server.up, f"an answer, though request {lost_at} found no connection"
+        if server.up:
+            break
+    assert lost_at > 1
+
+
+def test_odd_names_are_listed_whole(tmp_path):
+    names = {"a", "a\nb", "a\tb", "a\rb", "a\x0cb", "a\x85b", "a\u2028b", " a "}
+    for name in names:
+        (tmp_path / name).write_bytes(b"")
+    s, server = _store(tmp_path)
+    for answer in (None, NO_GNU_FIND):
+        server.answer = answer
+        assert sorted(s) == sorted(names) and len(s) == len(names)
+
+
+def test_what_a_login_prints_is_not_listed(root):
+    s, server = _store(root)
+    noise = b"Welcome\tback\nd\tnoise\n"
+    server.answer = (noise + b"\0f\ta.txt\0", 0)
+    assert list(s) == ["a.txt"] and len(s) == 1
+    server.answer = (noise, 1)  # and no GNU find
+    assert sorted(s) == sorted(EXPECTED[None])
+
+
+def test_the_input_of_the_remote_command_is_closed(root):
+    s, server = _store(root)
+    list(s)
+    assert server.stdin.closed
+
+
+def test_a_name_too_long_to_exist_is_not_there(root):
+    s, _ = _store(root, create_dirs=True)
+    assert "x" * 300 not in s and "d/" + "\u00e9" * 200 not in s
+    with pytest.raises(KeyError):
+        mkdir(s, "x" * 300)
+
+
+def test_another_failure_is_not_an_answer(root, monkeypatch):
+    s, server = _store(root)
+
+    def fail(path):
+        raise OSError("Failure")
+
+    monkeypatch.setattr(server, "stat", fail)
+    with pytest.raises(OSError, match="Failure"):
+        "a.txt" in s
+
+
+def test_mkdir_where_the_server_refuses_to_look(root):
+    s, server = _store(root)
+    server.denied = {str(root / "d")}
+    with pytest.raises(KeyError, match="Permission denied"):
+        mkdir(s, "d/new/newer")
+
+
+def test_only_a_refused_or_removed_sub_folder_is_left_out(root, monkeypatch):
+    s, server = _store(root)
+    server.answer = NO_GNU_FIND
+    listdir_attr = server.listdir_attr
+
+    def answer_for_d(error):
+        def answer(path):
+            if path.startswith("d"):
+                raise error
+            return listdir_attr(path)
+
+        monkeypatch.setattr(server, "listdir_attr", answer)
+
+    answer_for_d(FileNotFoundError(errno.ENOENT, "No such file"))
+    assert list(s) == ["a.txt", "d/"]
+    answer_for_d(OSError("Failure"))
+    with pytest.raises(OSError, match="Failure"):
+        list(s)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root may read everything"
+)
+def test_a_folder_that_may_be_read_but_not_searched(root):
+    s, server = _store(root)
+    (root / "d").chmod(0o400)
+    try:
+        for answer in (None, NO_GNU_FIND):
+            server.answer = answer
+            with pytest.warns(UserWarning, match="could be read"):
+                assert "d/" in set(s)
+    finally:
+        (root / "d").chmod(0o700)
+
+
+def test_a_sub_folder_is_listed_through_its_dot(root):
+    """``d/.`` is refused where ``d`` may not be searched, and ``d`` alone looks empty"""
+    s, server = _store(root)
+    server.answer = NO_GNU_FIND
+    asked = []
+    listdir_attr = server.listdir_attr
+    server.listdir_attr = lambda path: asked.append(path) or listdir_attr(path)
+    assert len(s) == 5
+    assert asked == [".", "d/.", "d/e/."]

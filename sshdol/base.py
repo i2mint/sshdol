@@ -113,6 +113,7 @@ _LINK_FOLLOWING_RSYNC_ARGS = (
     "-k",
     "--copy-dirlinks",
 )
+MAX_NAME_BYTES = 255  # of one name in a path, on the usual file systems
 MAX_SYMLINK_HOPS = 40  # same order as the kernel's ELOOP limit
 
 
@@ -625,7 +626,10 @@ class SshFilesReader(Mapping):
         paramiko raises an ``OSError`` both when the server answers "no" and when the
         connection is gone; only the first one says anything about the files.
         """
-        transport = self._ssh.get_transport()
+        ssh = getattr(self, "_ssh", None)
+        if ssh is None:  # not made by ``__init__``: nothing to ask
+            return
+        transport = ssh.get_transport()
         if (
             transport is None
             or not transport.is_active()
@@ -655,6 +659,10 @@ class SshFilesReader(Mapping):
             return True
         except FileNotFoundError:
             return False
+        except OSError:
+            if any(len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")):
+                return False  # no file can have it; the server only says "bad message"
+            raise
 
     def _list_directory(self, path="."):
         """``(name, attributes)`` of each entry of a directory; a failure is raised."""
@@ -675,15 +683,17 @@ class SshFilesReader(Mapping):
         the server does not let us read is yielded without its contents, with a warning.
         """
         if self._max_levels != 0:
-            lines = self._find("%Y\\t%P\\n" if names else "%Y\\t\\n")
-            if lines:
-                for kind, _, path in lines:
+            entries = self._find("%Y\\t%P\\0" if names else "%Y\\t\\0")
+            if entries:
+                for kind, _, path in entries:
                     yield path, kind == "d"
                 return
         yield from self._walk_sftp()
 
     def _find(self, printf):
-        """The lines, as ``(before, tab, after)``, of one remote GNU ``find -printf``.
+        """The records, as ``(kind, tab, path)``, of one remote GNU ``find -printf``.
+
+        They end with a NUL, which no path can have, and so does what the login prints first.
 
         None at all may be an empty folder, but also a server without GNU ``find`` or
         without a shell, or a folder that cannot be read: the caller asks SFTP, which knows.
@@ -698,27 +708,33 @@ class SshFilesReader(Mapping):
         )
         cmd = (
             f"cd -P -- {shlex.quote(self.rootdir)} 2>/dev/null || exit 1; "
-            f"find . -mindepth 1 {maxdepth_clause}{prune_hidden}-printf '{printf}' "
+            f"printf '\\0'; find . -mindepth 1 {maxdepth_clause}{prune_hidden}-printf '{printf}' "
             "2>/dev/null"
         )
         try:
-            _, stdout, _ = self._ssh.exec_command(cmd)
+            stdin, stdout, _ = self._ssh.exec_command(cmd)
+            stdin.close()  # an account that may only use SFTP waits for its end
             text = stdout.read().decode(errors="ignore")
             status = stdout.channel.recv_exit_status()
         except paramiko.SSHException:  # e.g. an account that may only use SFTP
             return []
-        lines = [line.partition("\t") for line in text.splitlines() if "\t" in line]
-        if lines and status == 1:  # find went on after an entry that it could not read
+        entries = [
+            record.partition("\t")
+            for record in text.split("\0")[1:]
+            if "\t" in record
+        ]
+        if entries and status == 1:  # find went on after an entry that it could not read
             self._warn_unread(self.rootdir)
-        elif lines and status != 0:
+        elif entries and status != 0:
             raise OSError(
                 f"The listing of {self.rootdir!r} stopped part-way (exit status {status})"
             )
-        return lines
+        return entries
 
     def _walk_sftp(self, path="", level=0):
         """``_walk`` with one SFTP request per folder."""
-        for name, attr in self._list_directory(path or "."):
+        # with "/.", a folder that may be read but not searched is refused, not empty
+        for name, attr in self._list_directory(f"{path}/." if path else "."):
             entry_path = f"{path}/{name}" if path else name
             mode = attr.st_mode or 0  # None if the server does not send it
             is_real_dir = stat.S_ISDIR(mode)
@@ -960,7 +976,8 @@ class SshFiles(SshFilesReader, MutableMapping):
                 return True
             else:
                 raise KeyError(f"Path exists but is not a directory: {dir_path}")
-        except OSError:
+        except OSError as e:
+            self._raise_if_disconnected(e)
             # Directory doesn't exist, create it if allowed
             if not self._create_dirs:
                 raise KeyError(
@@ -977,6 +994,7 @@ class SshFiles(SshFilesReader, MutableMapping):
                 self._sftp.mkdir(dir_path)
                 return True
             except Exception as e:
+                self._raise_if_disconnected(e)
                 raise KeyError(f"Failed to create directory {dir_path}: {str(e)}")
 
     def __setitem__(self, k, v):
@@ -1056,7 +1074,11 @@ class SshFiles(SshFilesReader, MutableMapping):
         path = self._confined_path(path)
 
         # Check if directory already exists
-        if self._path_exists(path):
+        try:
+            exists = self._path_exists(path)
+        except PermissionError as e:
+            raise KeyError(f"Failed to create directory {path}: {str(e)}")
+        if exists:
             if self._is_dir(path):
                 if not exist_ok:
                     raise KeyError(f"Directory already exists: {path}")
@@ -1072,6 +1094,7 @@ class SshFiles(SshFilesReader, MutableMapping):
             try:
                 self._sftp.mkdir(path)
             except Exception as e:
+                self._raise_if_disconnected(e)
                 raise KeyError(f"Failed to create directory {path}: {str(e)}")
         return path
 
