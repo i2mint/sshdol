@@ -24,9 +24,11 @@ from typing import (
 from collections.abc import Mapping, MutableMapping, Iterator
 import errno
 import os
+import itertools
 import re
 import stat
 import subprocess
+import tempfile
 import shutil
 import sys
 import warnings
@@ -345,14 +347,57 @@ def local_rsync_version() -> tuple[int, ...]:
     return _rsync_version_cache
 
 
+def _resolve_recycle_bin(recycle_bin: str, target: str) -> str:
+    """The absolute path of ``recycle_bin``: rsync does not expand ``~``, and reads a
+    relative path from the target, not from the current directory."""
+    if not os.fspath(recycle_bin):
+        raise ValueError("recycle_bin is empty")
+    path = os.path.abspath(os.path.expanduser(recycle_bin))
+    if os.path.realpath(path) == os.path.realpath(target):
+        raise ValueError(f"recycle_bin is the target itself: {recycle_bin!r}")
+    return path
+
+
 def _protect_if_inside(recycle_bin: str, target: str) -> list[str]:
     """The rsync arguments that keep ``recycle_bin`` out of the deletions in ``target``"""
     inside = os.path.relpath(os.path.realpath(recycle_bin), os.path.realpath(target))
-    if inside == os.curdir or inside.split(os.sep)[0] == os.pardir:
+    if inside.split(os.sep)[0] == os.pardir:
         return []
-    if _RSYNC_GLOB.search(inside):  # only then is a backslash an escape
-        inside = re.sub(r"([\\*?\[])", r"\\\1", inside)
-    return [f"--filter=protect /{inside}"]
+    inside = re.sub(r"([\\*?\[])", r"\\\1", inside)
+    return [f"--filter=protect /{inside}/***"]
+
+
+def _free_path(folder: str, name: str, *, is_dir: bool = False) -> str:
+    """``folder/name``, numbered (``name.2.txt``) if something else is there."""
+    stem, extension = (name, "") if is_dir else os.path.splitext(name)
+    path = os.path.join(folder, name)
+    for number in itertools.count(2):
+        if not os.path.lexists(path):
+            return path
+        if is_dir and os.path.isdir(path) and not os.path.islink(path):
+            return path
+        path = os.path.join(folder, f"{stem}.{number}{extension}")
+
+
+def _file_away(incoming: str, recycle_bin: str) -> None:
+    """Move what is in the folder ``incoming`` to the same place in ``recycle_bin``, next to
+    what is there already, and remove ``incoming``. After an error, the rest is still in it.
+    """
+    places = {incoming: recycle_bin}
+    for folder, dirs, files in os.walk(incoming):
+        place = places[folder]
+        os.makedirs(place, exist_ok=True)
+        for name in dirs:
+            path = os.path.join(folder, name)
+            if os.path.islink(path):
+                files.append(name)
+            else:
+                os.chmod(path, 0o700)  # rsync gives it the mode of the original
+                places[path] = _free_path(place, name, is_dir=True)
+        for name in files:
+            os.rename(os.path.join(folder, name), _free_path(place, name))
+    for folder in reversed(places):
+        os.rmdir(folder)
 
 
 class SshFilesReader(Mapping):
@@ -538,7 +583,7 @@ class SshFilesReader(Mapping):
         self._sftp = self._ssh.open_sftp()
         self.rootdir = rootdir
         # Save connection details for auxiliary operations like rsync
-        self._conn_user = user
+        self._conn_user = user or self._ssh.get_transport().get_username()
         self._conn_host = url
         self._conn_port = port
         self._conn_key_filename = key_filename
@@ -1221,6 +1266,7 @@ class SshFiles(SshFilesReader, MutableMapping):
                 If None, rsync uses its default timing when --delete is set.
             recycle_bin: When delete_mode='recycle', local directory to store deleted items.
                 ``~`` is expanded, and a relative path is one from the current directory.
+                Files keep their relative path, numbered if the bin has one there already.
                 Defaults to the OS recycle location (macOS: ~/.Trash, Linux: ~/.local/share/Trash/files).
             compress: If True, use -z compression.
             extra_args: Additional rsync args (list of strings) to append. Unless the
@@ -1270,10 +1316,8 @@ class SshFiles(SshFilesReader, MutableMapping):
         if delete_mode == "recycle":
             # Recycle implies deletion plus backup to recycle bin dir
             rsync_cmd.append("--delete")
-            # rsync does not expand "~", and reads a relative path from the target
-            recycle_bin = os.path.abspath(os.path.expanduser(recycle_bin))
-            os.makedirs(recycle_bin, exist_ok=True)
-            rsync_cmd += ["--backup", f"--backup-dir={recycle_bin}"]
+            recycle_bin = _resolve_recycle_bin(recycle_bin, target)
+            rsync_cmd.append("--backup")
             rsync_cmd += _protect_if_inside(recycle_bin, target)
         elif delete_local_files_not_in_remote:
             rsync_cmd.append("--delete")
@@ -1318,10 +1362,15 @@ class SshFiles(SshFilesReader, MutableMapping):
                     "-s"
                 )  # --protect-args: no remote-shell splitting (not for globs: above)
             remote_root += "/" + self._confined_path(subdir).rstrip("/")
-        # without a user, ssh takes the login name, as paramiko did for the connection
         user = f"{self._conn_user}@" if self._conn_user else ""
         remote_src = f"{user}{self._conn_host}:{remote_root}/"
         local_dst = os.path.join(target, "")
+        incoming = None
+        if delete_mode == "recycle":
+            # not to the bin directly: rsync would overwrite what is there
+            os.makedirs(recycle_bin, exist_ok=True)
+            incoming = tempfile.mkdtemp(prefix=".sshdol-", dir=recycle_bin)
+            rsync_cmd.append(f"--backup-dir={incoming}")
         rsync_cmd += [remote_src, local_dst]
 
         # Execute
@@ -1336,6 +1385,9 @@ class SshFiles(SshFilesReader, MutableMapping):
             raise RuntimeError(
                 f"rsync failed with code {e.returncode}:\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}"
             )
+        finally:
+            if incoming:
+                _file_away(incoming, recycle_bin)
 
 
 # Default encoding for text files (which can be edited in place to change SshTextFiles default encoding)
