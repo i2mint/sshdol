@@ -114,6 +114,7 @@ _LINK_FOLLOWING_RSYNC_ARGS = (
     "--copy-dirlinks",
 )
 MAX_NAME_BYTES = 255  # of one name in a path, on the usual file systems
+MAX_PATH_BYTES = 4096  # of a whole path, its end mark included (Linux; less elsewhere)
 MAX_SYMLINK_HOPS = 40  # same order as the kernel's ELOOP limit
 
 
@@ -660,38 +661,45 @@ class SshFilesReader(Mapping):
         except FileNotFoundError:
             return False
         except OSError:
-            if any(len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")):
-                return False  # no file can have it; the server only says "bad message"
+            # no file can have such a path; the server only says "bad message"
+            whole_path = f"{self._sftp.getcwd() or ''}/{path}".encode()
+            if len(whole_path) >= MAX_PATH_BYTES or any(
+                len(name) > MAX_NAME_BYTES for name in whole_path.split(b"/")
+            ):
+                return False
             raise
 
     def _list_directory(self, path="."):
         """``(name, attributes)`` of each entry of a directory; a failure is raised."""
+        try:
+            entries = self._sftp.listdir_attr(path)
+        except UnicodeDecodeError as e:  # paramiko gives none of them then
+            raise OSError(f"A name in {path!r} is not UTF-8: {e}") from e
         return [
             (entry.filename, entry)
-            for entry in self._sftp.listdir_attr(path)
+            for entry in entries
             if self._include_hidden or not entry.filename.startswith(".")
         ]
 
-    def _walk(self, *, names=True):
+    def _walk(self):
         """Yield ``(path, is_dir)`` of the entries up to ``max_levels`` deep.
 
         A link counts as what it points to, and is not entered. Below the first level one
-        remote ``find`` does the work where it can, else SFTP. With ``names=False`` the
-        paths may be empty, which makes counting cheap.
+        remote ``find`` does the work where it can, else SFTP.
 
         Raises when the listing could not be made, or stopped part-way. A *sub*-folder that
         the server does not let us read is yielded without its contents, with a warning.
         """
         if self._max_levels != 0:
-            entries = self._find("%Y\\t%P\\0" if names else "%Y\\t\\0")
+            entries = self._find()
             if entries:
                 for kind, _, path in entries:
                     yield path, kind == "d"
                 return
         yield from self._walk_sftp()
 
-    def _find(self, printf):
-        """The records, as ``(kind, tab, path)``, of one remote GNU ``find -printf``.
+    def _find(self):
+        """The entries, as ``(kind, tab, path)``, of one remote GNU ``find -printf``.
 
         They end with a NUL, which no path can have, and so does what the login prints first.
 
@@ -708,27 +716,32 @@ class SshFilesReader(Mapping):
         )
         cmd = (
             f"cd -P -- {shlex.quote(self.rootdir)} 2>/dev/null || exit 1; "
-            f"printf '\\0'; find . -mindepth 1 {maxdepth_clause}{prune_hidden}-printf '{printf}' "
+            f"printf '\\0'; find . -mindepth 1 {maxdepth_clause}{prune_hidden}-printf '%Y\\t%P\\0' "
             "2>/dev/null"
         )
         try:
             stdin, stdout, _ = self._ssh.exec_command(cmd)
             stdin.close()  # an account that may only use SFTP waits for its end
-            text = stdout.read().decode(errors="ignore")
+            output = stdout.read()
             status = stdout.channel.recv_exit_status()
         except paramiko.SSHException:  # e.g. an account that may only use SFTP
             return []
-        entries = [
-            record.partition("\t")
-            for record in text.split("\0")[1:]
-            if "\t" in record
-        ]
-        if entries and status == 1:  # find went on after an entry that it could not read
-            self._warn_unread(self.rootdir)
-        elif entries and status != 0:
+        entries, all_read = [], True
+        for record in output.split(b"\0")[1:]:
+            try:
+                entry = record.decode().partition("\t")
+            except UnicodeDecodeError:  # paramiko could not ask for it either
+                all_read = False
+                continue
+            if entry[1]:
+                entries.append(entry)
+        if entries and status not in (0, 1):
             raise OSError(
                 f"The listing of {self.rootdir!r} stopped part-way (exit status {status})"
             )
+        # with status 1, find went on after an entry that it could not read
+        if entries and (status == 1 or not all_read):
+            self._warn_unread(self.rootdir)
         return entries
 
     def _walk_sftp(self, path="", level=0):
@@ -737,11 +750,12 @@ class SshFilesReader(Mapping):
         for name, attr in self._list_directory(f"{path}/." if path else "."):
             entry_path = f"{path}/{name}" if path else name
             mode = attr.st_mode or 0  # None if the server does not send it
+            if not stat.S_IFMT(mode):  # it may leave the kind out of a listing
+                mode = self._mode_of(self._sftp.lstat, entry_path)
             is_real_dir = stat.S_ISDIR(mode)
-            yield (
-                entry_path,
-                is_real_dir or (stat.S_ISLNK(mode) and self._is_dir(entry_path)),
-            )
+            if stat.S_ISLNK(mode):
+                mode = self._mode_of(self._sftp.stat, entry_path)
+            yield entry_path, stat.S_ISDIR(mode)
             if is_real_dir and (self._max_levels is None or level < self._max_levels):
                 try:
                     yield from self._walk_sftp(entry_path, level + 1)
@@ -749,6 +763,15 @@ class SshFilesReader(Mapping):
                     self._warn_unread(entry_path)
                 except FileNotFoundError:
                     pass  # removed since its parent was listed
+
+    @staticmethod
+    def _mode_of(ask, path):
+        """The mode that ``ask`` (``stat`` or ``lstat``) gives, 0 where there is nothing to
+        see: removed since, a link to nothing, or refused. Any other failure is raised."""
+        try:
+            return ask(path).st_mode or 0
+        except (FileNotFoundError, PermissionError):
+            return 0
 
     @staticmethod
     def _warn_unread(path):
@@ -859,7 +882,7 @@ class SshFilesReader(Mapping):
         """
         return sum(
             1
-            for _, is_dir in self._walk(names=False)
+            for _, is_dir in self._walk()
             if not is_dir or self._include_directories
         )
 
@@ -1053,7 +1076,10 @@ class SshFiles(SshFilesReader, MutableMapping):
             # Check if it's a directory
             elif self._is_dir(path):
                 # Check if it's empty
-                entries = self._list_directory(path)
+                try:
+                    entries = self._list_directory(path)
+                except PermissionError:
+                    entries = []  # rmdir itself refuses a folder that is not empty
                 if entries:
                     raise KeyError(f"Cannot delete non-empty directory: {path}")
                 self._sftp.rmdir(path)

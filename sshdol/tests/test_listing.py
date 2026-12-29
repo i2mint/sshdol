@@ -143,14 +143,20 @@ class _Server:
     def readlink(self, path):
         return os.readlink(path)
 
+    def getcwd(self):
+        return self.root
+
     def listdir(self, path):
         return [a.filename for a in self.listdir_attr(path)]
 
     @_request
     def listdir_attr(self, path):
+        names = sorted(os.listdir(os.fsencode(path)))
         return [
-            paramiko.SFTPAttributes.from_stat(os.lstat(os.path.join(path, n)), n)
-            for n in sorted(os.listdir(path))
+            paramiko.SFTPAttributes.from_stat(
+                os.lstat(os.path.join(os.fsencode(path), n)), n.decode()
+            )
+            for n in names
         ]
 
     @_request
@@ -432,6 +438,96 @@ def test_a_name_too_long_to_exist_is_not_there(root):
     assert "x" * 300 not in s and "d/" + "\u00e9" * 200 not in s
     with pytest.raises(KeyError):
         mkdir(s, "x" * 300)
+
+
+def test_a_path_too_long_to_exist_is_not_there(root):
+    s, _ = _store(root)
+    assert "/".join(["x" * 200] * 25) not in s
+    assert "/".join(["x" * 200] * 5) not in s
+
+
+@pytest.mark.parametrize("kind_sent", [None, 0o755])
+def test_a_server_that_leaves_the_kind_out_of_its_listings(
+    root_with_links, monkeypatch, kind_sent
+):
+    s, server = _store(root_with_links)
+    server.answer = NO_GNU_FIND
+    expected = sorted(s)
+    listdir_attr = server.listdir_attr
+
+    def without_kind(path):
+        entries = listdir_attr(path)
+        for entry in entries:
+            entry.st_mode = kind_sent
+        return entries
+
+    monkeypatch.setattr(server, "listdir_attr", without_kind)
+    assert sorted(s) == expected and len(s) == len(expected)
+    s._max_levels = 0
+    assert "d/" in list(s) and "to_dir/" in list(s)
+
+
+@pytest.mark.parametrize("error", [TimeoutError("timed out"), OSError("Failure")])
+def test_a_link_that_cannot_be_followed_for_another_reason(
+    root_with_links, monkeypatch, error
+):
+    s, server = _store(root_with_links, max_levels=0)
+
+    def fail(path):
+        raise error
+
+    monkeypatch.setattr(server, "stat", fail)
+    with pytest.raises(OSError, match=str(error)):
+        list(s)
+
+
+@pytest.fixture
+def root_with_an_undecodable_name(root):
+    try:
+        with open(os.path.join(os.fsencode(root), b"a.txt\xff"), "wb"):
+            pass
+    except OSError:
+        pytest.skip("this file system has only UTF-8 names")
+    return root
+
+
+def test_a_name_that_is_not_utf8_is_left_out_with_a_warning(
+    root_with_an_undecodable_name,
+):
+    s, _ = _store(root_with_an_undecodable_name)
+    with pytest.warns(UserWarning, match="could be read"):
+        assert sorted(s) == sorted(EXPECTED[None])
+    with pytest.warns(UserWarning, match="could be read"):
+        assert len(s) == len(EXPECTED[None])
+
+
+def test_a_name_that_is_not_utf8_is_an_error_where_only_sftp_can_list(
+    root_with_an_undecodable_name,
+):
+    s, server = _store(root_with_an_undecodable_name, max_levels=0)
+    with pytest.raises(OSError, match="not UTF-8"):
+        len(s)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_deleting_a_folder_that_may_not_be_listed(root, monkeypatch, empty):
+    """The server decides: it removes an empty folder only"""
+    s, server = _store(root)
+    (root / "new").mkdir()
+    if not empty:
+        (root / "new" / "f").write_bytes(b"f")
+
+    def refuse(path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(server, "listdir_attr", refuse)
+    if empty:
+        del s["new/"]
+        assert not (root / "new").exists()
+    else:
+        with pytest.raises(KeyError):
+            del s["new/"]
+        assert (root / "new" / "f").exists()
 
 
 def test_another_failure_is_not_an_answer(root, monkeypatch):
