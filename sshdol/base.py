@@ -24,9 +24,11 @@ from typing import (
 from collections.abc import Mapping, MutableMapping, Iterator
 import errno
 import os
+import itertools
 import re
 import stat
 import subprocess
+import tempfile
 import shutil
 import sys
 import warnings
@@ -345,6 +347,81 @@ def local_rsync_version() -> tuple[int, ...]:
     return _rsync_version_cache
 
 
+def _resolve_recycle_bin(recycle_bin: str, target: str) -> str:
+    """The real path of ``recycle_bin``: rsync does not expand ``~``, reads a relative path
+    from the target, not from the current directory, and may remove a link on the way."""
+    if not os.fspath(recycle_bin):
+        raise ValueError("recycle_bin is empty")
+    path = os.path.realpath(os.path.expanduser(recycle_bin))
+    if path == os.path.realpath(target):
+        raise ValueError(f"recycle_bin is the target itself: {recycle_bin!r}")
+    return path
+
+
+def _protect_if_inside(recycle_bin: str, target: str) -> list[str]:
+    """The rsync arguments that keep ``recycle_bin`` out of the deletions in ``target``"""
+    inside = os.path.relpath(recycle_bin, os.path.realpath(target))
+    if inside.split(os.sep)[0] == os.pardir:
+        return []
+    inside = re.sub(r"([\\*?\[])", r"\\\1", inside)
+    return [f"--filter=protect /{inside}/***"]
+
+
+def _reserve(folder: str, name: str, *, is_dir: bool = False) -> str:
+    """Make ``folder/name``, numbered (``name.2.txt``) if something else is there, so that
+    no other sync takes it. A folder that is there already is shared."""
+    stem, extension = os.path.splitext(name)
+    if is_dir or len(os.fsencode(extension)) > MAX_NAME_BYTES // 2:  # not one, then
+        stem, extension = name, ""
+    path = os.path.join(folder, name)
+    for number in itertools.count(2):
+        try:
+            if is_dir:
+                os.mkdir(path, 0o700)
+            else:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            return path
+        except FileExistsError:
+            if is_dir and os.path.isdir(path) and not os.path.islink(path):
+                return path
+        end = f".{number}{extension}"
+        while len(os.fsencode(stem + end)) > MAX_NAME_BYTES:
+            stem = stem[:-1]
+        path = os.path.join(folder, stem + end)
+
+
+def _file_away(incoming: str, recycle_bin: str) -> None:
+    """Move what is in the folder ``incoming`` to the same place in ``recycle_bin``, next to
+    what is there already, and remove ``incoming``. After an error, the rest is still in it.
+    """
+    places = {incoming: recycle_bin}
+    made = {}  # the folders made here, and what they were like
+    for folder, dirs, files in os.walk(incoming):
+        place = places[folder]
+        was_there = {*os.listdir(place)}
+        for name in dirs:
+            path = os.path.join(folder, name)
+            if os.path.islink(path):
+                files.append(name)
+                continue
+            was = os.lstat(path)  # rsync gives it the owner and mode of the original
+            os.chmod(path, 0o700)
+            places[path] = _reserve(place, name, is_dir=True)
+            if os.path.basename(places[path]) not in was_there:
+                made[places[path]] = was
+        for name in files:
+            os.replace(os.path.join(folder, name), _reserve(place, name))
+    for folder in reversed(places):
+        os.rmdir(folder)
+    for path, was in made.items():
+        mode = stat.S_IMODE(was.st_mode) | 0o700
+        try:
+            os.chown(path, was.st_uid, was.st_gid)
+        except OSError:  # its mode is not for another group to use
+            mode = 0o700
+        os.chmod(path, mode)
+
+
 class SshFilesReader(Mapping):
     """
     Read-only interface to files on a remote SSH server.
@@ -528,7 +605,7 @@ class SshFilesReader(Mapping):
         self._sftp = self._ssh.open_sftp()
         self.rootdir = rootdir
         # Save connection details for auxiliary operations like rsync
-        self._conn_user = user
+        self._conn_user = user or self._ssh.get_transport().get_username()
         self._conn_host = url
         self._conn_port = port
         self._conn_key_filename = key_filename
@@ -667,16 +744,18 @@ class SshFilesReader(Mapping):
             raise
 
     def _is_too_long(self, path):
-        whole_path = f"{self._sftp.getcwd() or ''}/{path}"
-        return len(whole_path.encode()) >= MAX_PATH_BYTES or any(
-            len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")
+        path = os.fsencode(path)
+        whole_path = os.fsencode(self._sftp.getcwd() or "") + b"/" + path
+        return len(whole_path) >= MAX_PATH_BYTES or any(
+            len(name) > MAX_NAME_BYTES for name in path.split(b"/")
         )
 
     def _target(self, path):
-        """The target of the link ``path``, ``""`` if there is none to be had"""
+        """The target of the link ``path`` (bytes if it is not UTF-8), ``""`` if there is
+        none to be had"""
         try:
             return self._sftp.readlink(path) or ""
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, paramiko.SFTPError, paramiko.SSHException):
             return ""
 
     def _list_directory(self, path="."):
@@ -964,9 +1043,9 @@ class SshFiles(SshFilesReader, MutableMapping):
         >>> s = SshFiles(host="myserver", encoding="utf-8")  # doctest: +SKIP
         >>> s['file.txt'] = 'Hello, world!'  # doctest: +SKIP
 
-        Write to nested paths with directory creation
+        Write to nested paths, as deep as ``max_levels`` allows, with directory creation
 
-        >>> s = SshFiles(host="myserver", create_dirs=True)  # doctest: +SKIP
+        >>> s = SshFiles(host="myserver", create_dirs=True, max_levels=None)  # doctest: +SKIP
         >>> s['dir1/dir2/file.txt'] = b'Nested content'  # doctest: +SKIP
     """
 
@@ -1207,10 +1286,16 @@ class SshFiles(SshFilesReader, MutableMapping):
                 - 'during'  -> --delete-during
                 - 'recycle' -> move would-be deletions into recycle_bin using --backup/--backup-dir
                 If None, rsync uses its default timing when --delete is set.
-            recycle_bin: When delete_mode='recycle', directory to store deleted items.
+            recycle_bin: When delete_mode='recycle', local directory to store deleted items.
+                ``~`` is expanded, and a relative path is one from the current directory.
+                Files keep their relative path, numbered if the bin has one there already.
+                rsync does not back up the links that ``--safe-links`` skips. A bin inside
+                ``target`` is kept by this mode only, not by another one that deletes.
+                If the call is interrupted, look in the bin's hidden ``.sshdol-*`` folder.
                 Defaults to the OS recycle location (macOS: ~/.Trash, Linux: ~/.local/share/Trash/files).
             compress: If True, use -z compression.
-            extra_args: Additional rsync args (list of strings) to append. Unless the
+            extra_args: Additional rsync args (list of strings) to append. The mode
+                'recycle' sets ``--backup-dir`` and ``--suffix`` after them. Unless the
                 store has ``allow_escape=True``, link-following ones (``-L``, ``-k``,
                 ``--copy-links``, ``--copy-unsafe-links``, ``--copy-dirlinks``) are refused
                 and ``--safe-links`` is passed, which skips absolute symbolic links and
@@ -1257,8 +1342,9 @@ class SshFiles(SshFilesReader, MutableMapping):
         if delete_mode == "recycle":
             # Recycle implies deletion plus backup to recycle bin dir
             rsync_cmd.append("--delete")
-            os.makedirs(recycle_bin, exist_ok=True)
-            rsync_cmd += ["--backup", f"--backup-dir={recycle_bin}"]
+            recycle_bin = _resolve_recycle_bin(recycle_bin, target)
+            rsync_cmd.append("--backup")
+            rsync_cmd += _protect_if_inside(recycle_bin, target)
         elif delete_local_files_not_in_remote:
             rsync_cmd.append("--delete")
             if delete_mode:
@@ -1302,8 +1388,15 @@ class SshFiles(SshFilesReader, MutableMapping):
                     "-s"
                 )  # --protect-args: no remote-shell splitting (not for globs: above)
             remote_root += "/" + self._confined_path(subdir).rstrip("/")
-        remote_src = f"{self._conn_user}@{self._conn_host}:{remote_root}/"
+        user = f"{self._conn_user}@" if self._conn_user else ""
+        remote_src = f"{user}{self._conn_host}:{remote_root}/"
         local_dst = os.path.join(target, "")
+        incoming = None
+        if delete_mode == "recycle":
+            # not to the bin directly: rsync would overwrite what is there
+            os.makedirs(recycle_bin, exist_ok=True)
+            incoming = tempfile.mkdtemp(prefix=".sshdol-", dir=recycle_bin)
+            rsync_cmd += [f"--backup-dir={incoming}", "--suffix="]
         rsync_cmd += [remote_src, local_dst]
 
         # Execute
@@ -1318,6 +1411,9 @@ class SshFiles(SshFilesReader, MutableMapping):
             raise RuntimeError(
                 f"rsync failed with code {e.returncode}:\nSTDOUT:\n{e.stdout}\nSTDERR:\n{e.stderr}"
             )
+        finally:
+            if incoming:
+                _file_away(incoming, recycle_bin)
 
 
 # Default encoding for text files (which can be edited in place to change SshTextFiles default encoding)
