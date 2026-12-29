@@ -273,6 +273,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">shutil</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">paramiko</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">lru_cache</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">posixpath</span>
@@ -365,6 +366,8 @@
     <span class="s2">"-k"</span><span class="p">,</span>
     <span class="s2">"--copy-dirlinks"</span><span class="p">,</span>
 <span class="p">)</span>
+<span class="n">MAX_NAME_BYTES</span> <span class="o">=</span> <span class="mi">255</span>  <span class="c1"># of one name in a path, on the usual file systems</span>
+<span class="n">MAX_PATH_BYTES</span> <span class="o">=</span> <span class="mi">4096</span>  <span class="c1"># of a whole path, its end mark included (Linux; less elsewhere)</span>
 <span class="n">MAX_SYMLINK_HOPS</span> <span class="o">=</span> <span class="mi">40</span>  <span class="c1"># same order as the kernel's ELOOP limit</span>
 
 
@@ -857,8 +860,9 @@
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Too many levels of symbolic links: </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">normalize</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
-            <span class="k">pass</span>  <span class="c1"># not (fully) existing: resolve the parent, then look at the last name</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
+            <span class="c1"># not (fully) existing: resolve the parent, then look at the last name</span>
         <span class="n">parent</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">name</span> <span class="o">=</span> <span class="n">path</span><span class="o">.</span><span class="n">rstrip</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span><span class="o">.</span><span class="n">rpartition</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">""</span><span class="p">,</span> <span class="s2">"."</span><span class="p">,</span> <span class="s2">".."</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Cannot resolve path through a missing directory: </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -868,7 +872,8 @@
         <span class="n">candidate</span> <span class="o">=</span> <span class="n">posixpath</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">real_parent</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="n">is_link</span> <span class="o">=</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_ISLNK</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">lstat</span><span class="p">(</span><span class="n">candidate</span><span class="p">)</span><span class="o">.</span><span class="n">st_mode</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">candidate</span>  <span class="c1"># really absent</span>
         <span class="k">if</span> <span class="n">is_link</span><span class="p">:</span>  <span class="c1"># dangling (else normalize would have succeeded): follow its target</span>
             <span class="n">target</span> <span class="o">=</span> <span class="n">posixpath</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">real_parent</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">readlink</span><span class="p">(</span><span class="n">candidate</span><span class="p">))</span>
@@ -898,97 +903,193 @@
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">path</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_raise_if_disconnected</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">error</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Raise ``ConnectionError`` if ``error`` comes from a lost connection.</span>
+
+<span class="sd">        paramiko raises an ``OSError`` both when the server answers "no" and when the</span>
+<span class="sd">        connection is gone; only the first one says anything about the files.</span>
+<span class="sd">        """</span>
+        <span class="n">ssh</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_ssh"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">ssh</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>  <span class="c1"># not made by ``__init__``: nothing to ask</span>
+            <span class="k">return</span>
+        <span class="n">transport</span> <span class="o">=</span> <span class="n">ssh</span><span class="o">.</span><span class="n">get_transport</span><span class="p">()</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">transport</span> <span class="ow">is</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="n">transport</span><span class="o">.</span><span class="n">is_active</span><span class="p">()</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">get_channel</span><span class="p">()</span><span class="o">.</span><span class="n">closed</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ConnectionError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"The SSH connection to </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_conn_host</span><span class="si">}</span><span class="s2"> is lost: </span><span class="si">{</span><span class="n">error</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_is_dir</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Check if a path is a directory"""</span>
+<span class="w">        </span><span class="sd">"""Check if a path is a directory (a link to one counts)"""</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="n">attr</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">stat</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_ISDIR</span><span class="p">(</span><span class="n">attr</span><span class="o">.</span><span class="n">st_mode</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="k">return</span> <span class="kc">False</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_path_exists</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Check if a path exists (uses a single remote exec for efficiency)."""</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="c1"># Use a remote shell to test existence relative to rootdir</span>
-            <span class="n">quoted_root</span> <span class="o">=</span> <span class="n">shlex</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span><span class="p">)</span>
-            <span class="n">quoted_path</span> <span class="o">=</span> <span class="n">shlex</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="n">normalize_path</span><span class="p">(</span><span class="n">path</span><span class="p">))</span>
-            <span class="n">cmd</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"cd -P -- </span><span class="si">{</span><span class="n">quoted_root</span><span class="si">}</span><span class="s2"> 2&gt;/dev/null || exit 1; "</span>
-                <span class="sa">f</span><span class="s2">"if [ -e </span><span class="si">{</span><span class="n">quoted_path</span><span class="si">}</span><span class="s2"> ]; then echo 0; else echo 1; fi"</span>
-            <span class="p">)</span>
-            <span class="n">stdin</span><span class="p">,</span> <span class="n">stdout</span><span class="p">,</span> <span class="n">stderr</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ssh</span><span class="o">.</span><span class="n">exec_command</span><span class="p">(</span><span class="n">cmd</span><span class="p">)</span>
-            <span class="n">exit_code_str</span> <span class="o">=</span> <span class="n">stdout</span><span class="o">.</span><span class="n">read</span><span class="p">()</span><span class="o">.</span><span class="n">decode</span><span class="p">()</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
-            <span class="k">return</span> <span class="n">exit_code_str</span> <span class="o">==</span> <span class="s2">"0"</span>
-        <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Check if a path exists. ``False`` is the server's "no such file"; any other</span>
+<span class="sd">        failure (a lost connection, a folder that may not be searched) is raised."""</span>
+        <span class="n">path</span> <span class="o">=</span> <span class="n">normalize_path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">path</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">stat</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+            <span class="k">return</span> <span class="kc">True</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">FileNotFoundError</span><span class="p">,</span> <span class="ne">UnicodeEncodeError</span><span class="p">):</span>  <span class="c1"># paths are sent as UTF-8</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+            <span class="c1"># no file can have a path too long; the server only says "bad message"</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_too_long</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_too_long</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_target</span><span class="p">(</span><span class="n">path</span><span class="p">)):</span>
+                <span class="k">return</span> <span class="kc">False</span>
+            <span class="k">raise</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_is_too_long</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
+        <span class="n">whole_path</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">getcwd</span><span class="p">()</span><span class="w"> </span><span class="ow">or</span><span class="w"> </span><span class="s1">''</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span>
+        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">whole_path</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span> <span class="o">&gt;=</span> <span class="n">MAX_PATH_BYTES</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">name</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span> <span class="o">&gt;</span> <span class="n">MAX_NAME_BYTES</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">path</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_target</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""The target of the link ``path``, ``""`` if there is none to be had"""</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">readlink</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">""</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">OSError</span><span class="p">,</span> <span class="ne">UnicodeDecodeError</span><span class="p">):</span>
+            <span class="k">return</span> <span class="s2">""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_list_directory</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="s2">"."</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""List files and directories in the specified path"""</span>
+<span class="w">        </span><span class="sd">"""``(name, attributes)`` of each entry of a directory; a failure is raised."""</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">listdir</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_hidden</span><span class="p">:</span>
-                <span class="n">entries</span> <span class="o">=</span> <span class="p">[</span><span class="n">e</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">entries</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">e</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"."</span><span class="p">)]</span>
-            <span class="k">return</span> <span class="n">entries</span>
-        <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Warning: Error listing directory </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-            <span class="k">return</span> <span class="p">[]</span>
+            <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">listdir_attr</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">UnicodeDecodeError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>  <span class="c1"># paramiko gives none of them then</span>
+            <span class="k">raise</span> <span class="ne">OSError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"A name in </span><span class="si">{</span><span class="n">path</span><span class="si">!r}</span><span class="s2"> is not UTF-8: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">e</span>
+        <span class="k">return</span> <span class="p">[</span>
+            <span class="p">(</span><span class="n">entry</span><span class="o">.</span><span class="n">filename</span><span class="p">,</span> <span class="n">entry</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">entries</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_hidden</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">entry</span><span class="o">.</span><span class="n">filename</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
+        <span class="p">]</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_walk_directory</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="s2">"."</span><span class="p">,</span> <span class="n">current_level</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">max_levels</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Recursively walk a directory and yield entries with their paths using a</span>
-<span class="sd">        single remote command when possible to minimize SFTP chatter.</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_walk</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Yield ``(path, is_dir)`` of the entries up to ``max_levels`` deep.</span>
 
-<span class="sd">        Yields:</span>
-<span class="sd">            tuple: (path, is_dir) for each entry, relative to the current rootdir</span>
+<span class="sd">        A link counts as what it points to, and is not entered. Below the first level one</span>
+<span class="sd">        remote ``find`` does the work where it can, else SFTP.</span>
+
+<span class="sd">        Raises when the listing could not be made, or stopped part-way. A *sub*-folder that</span>
+<span class="sd">        the server does not let us read is yielded without its contents, with a warning.</span>
 <span class="sd">        """</span>
-        <span class="c1"># Fallback to original SFTP-based approach only for the trivial case of max_levels == 0</span>
-        <span class="k">if</span> <span class="n">max_levels</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="k">try</span><span class="p">:</span>
-                <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_list_directory</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">entries</span><span class="p">:</span>
-                    <span class="n">entry_path</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">entry</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="n">path</span> <span class="o">!=</span> <span class="s2">"."</span> <span class="k">else</span> <span class="n">entry</span>
-                    <span class="k">yield</span> <span class="n">entry_path</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_dir</span><span class="p">(</span><span class="n">entry_path</span><span class="p">)</span>
-            <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-                <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Warning: Error walking directory </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-            <span class="k">return</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_find</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">entries</span><span class="p">:</span>
+                <span class="k">for</span> <span class="n">kind</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">path</span> <span class="ow">in</span> <span class="n">entries</span><span class="p">:</span>
+                    <span class="k">yield</span> <span class="n">path</span><span class="p">,</span> <span class="n">kind</span> <span class="o">==</span> <span class="s2">"d"</span>
+                <span class="k">return</span>
+        <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk_sftp</span><span class="p">()</span>
 
-        <span class="c1"># Build a single 'find' command on the remote to list files/dirs</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_find</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""The entries, as ``(kind, tab, path)``, of one remote GNU ``find -printf``.</span>
+
+<span class="sd">        They end with a NUL, which no path can have, and so does what the login prints first.</span>
+
+<span class="sd">        None at all may be an empty folder, but also a server without GNU ``find`` or</span>
+<span class="sd">        without a shell, or a folder that cannot be read: the caller asks SFTP, which knows.</span>
+<span class="sd">        """</span>
+        <span class="n">maxdepth_clause</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"-maxdepth </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2"> "</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">""</span>
+        <span class="p">)</span>
+        <span class="n">prune_hidden</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="s2">"</span><span class="se">\\</span><span class="s2">( -path './.*' -o -path '*/.*' </span><span class="se">\\</span><span class="s2">) -prune -o "</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_hidden</span>
+            <span class="k">else</span> <span class="s2">""</span>
+        <span class="p">)</span>
+        <span class="n">cmd</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"cd -P -- </span><span class="si">{</span><span class="n">shlex</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span><span class="p">)</span><span class="si">}</span><span class="s2"> 2&gt;/dev/null || exit 1; "</span>
+            <span class="sa">f</span><span class="s2">"printf '</span><span class="se">\\</span><span class="s2">0'; find . -mindepth 1 </span><span class="si">{</span><span class="n">maxdepth_clause</span><span class="si">}{</span><span class="n">prune_hidden</span><span class="si">}</span><span class="s2">-printf '%Y</span><span class="se">\\</span><span class="s2">t%P</span><span class="se">\\</span><span class="s2">0' "</span>
+            <span class="s2">"2&gt;/dev/null"</span>
+        <span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="n">quoted_root</span> <span class="o">=</span> <span class="n">shlex</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span><span class="p">)</span>
-            <span class="c1"># Depth mapping: entries at depth 1 correspond to children of '.'</span>
-            <span class="n">maxdepth_clause</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"-maxdepth </span><span class="si">{</span><span class="n">max_levels</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2"> "</span> <span class="k">if</span> <span class="n">max_levels</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">""</span>
+            <span class="n">stdin</span><span class="p">,</span> <span class="n">stdout</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ssh</span><span class="o">.</span><span class="n">exec_command</span><span class="p">(</span><span class="n">cmd</span><span class="p">)</span>
+            <span class="n">stdin</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>  <span class="c1"># an account that may only use SFTP waits for its end</span>
+            <span class="n">output</span> <span class="o">=</span> <span class="n">stdout</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
+            <span class="n">status</span> <span class="o">=</span> <span class="n">stdout</span><span class="o">.</span><span class="n">channel</span><span class="o">.</span><span class="n">recv_exit_status</span><span class="p">()</span>
+        <span class="k">except</span> <span class="n">paramiko</span><span class="o">.</span><span class="n">SSHException</span><span class="p">:</span>  <span class="c1"># e.g. an account that may only use SFTP</span>
+            <span class="k">return</span> <span class="p">[]</span>
+        <span class="k">except</span> <span class="ne">AttributeError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>  <span class="c1"># paramiko's, when the client was closed here</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
+            <span class="k">raise</span>
+        <span class="n">entries</span><span class="p">,</span> <span class="n">all_read</span> <span class="o">=</span> <span class="p">[],</span> <span class="kc">True</span>
+        <span class="k">for</span> <span class="n">record</span> <span class="ow">in</span> <span class="n">output</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="sa">b</span><span class="s2">"</span><span class="se">\0</span><span class="s2">"</span><span class="p">)[</span><span class="mi">1</span><span class="p">:]:</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">entry</span> <span class="o">=</span> <span class="n">record</span><span class="o">.</span><span class="n">decode</span><span class="p">()</span><span class="o">.</span><span class="n">partition</span><span class="p">(</span><span class="s2">"</span><span class="se">\t</span><span class="s2">"</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">UnicodeDecodeError</span><span class="p">:</span>  <span class="c1"># paramiko could not ask for it either</span>
+                <span class="n">all_read</span> <span class="o">=</span> <span class="kc">False</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">entry</span><span class="p">[</span><span class="mi">1</span><span class="p">]:</span>
+                <span class="n">entries</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">entry</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">entries</span> <span class="ow">and</span> <span class="n">status</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">OSError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"The listing of </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span><span class="si">!r}</span><span class="s2"> stopped part-way (exit status </span><span class="si">{</span><span class="n">status</span><span class="si">}</span><span class="s2">)"</span>
             <span class="p">)</span>
-            <span class="c1"># Prune hidden files/dirs if needed</span>
-            <span class="n">prune_hidden</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="s2">"</span><span class="se">\\</span><span class="s2">( -path './.*' -o -path '*/.*' </span><span class="se">\\</span><span class="s2">) -prune -o "</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_hidden</span>
-                <span class="k">else</span> <span class="s2">""</span>
-            <span class="p">)</span>
-            <span class="c1"># Use -printf to get type and relative path (%P removes leading ./)</span>
-            <span class="n">find_cmd</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"find . -mindepth 1 </span><span class="si">{</span><span class="n">maxdepth_clause</span><span class="si">}{</span><span class="n">prune_hidden</span><span class="si">}</span><span class="s2">-printf '%y</span><span class="se">\t</span><span class="s2">%P</span><span class="se">\n</span><span class="s2">'"</span>
-            <span class="p">)</span>
-            <span class="n">cmd</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"set -e; cd -P -- </span><span class="si">{</span><span class="n">quoted_root</span><span class="si">}</span><span class="s2"> 2&gt;/dev/null || exit 1; </span><span class="si">{</span><span class="n">find_cmd</span><span class="si">}</span><span class="s2">"</span>
-            <span class="n">stdin</span><span class="p">,</span> <span class="n">stdout</span><span class="p">,</span> <span class="n">stderr</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ssh</span><span class="o">.</span><span class="n">exec_command</span><span class="p">(</span><span class="n">cmd</span><span class="p">)</span>
-            <span class="n">data</span> <span class="o">=</span> <span class="n">stdout</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
-            <span class="n">text</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">data</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="n">errors</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">)</span>
-                <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="p">(</span><span class="nb">bytes</span><span class="p">,</span> <span class="nb">bytearray</span><span class="p">))</span>
-                <span class="k">else</span> <span class="nb">str</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
-            <span class="p">)</span>
-            <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">text</span><span class="o">.</span><span class="n">splitlines</span><span class="p">():</span>
-                <span class="n">line</span> <span class="o">=</span> <span class="n">line</span><span class="o">.</span><span class="n">rstrip</span><span class="p">(</span><span class="s2">"</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="n">line</span><span class="p">:</span>
-                    <span class="k">continue</span>
+        <span class="c1"># with status 1, find went on after an entry that it could not read</span>
+        <span class="k">if</span> <span class="n">entries</span> <span class="ow">and</span> <span class="p">(</span><span class="n">status</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">all_read</span><span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_warn_unread</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">entries</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_walk_sftp</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""``_walk`` with one SFTP request per folder."""</span>
+        <span class="c1"># with "/.", a folder that may be read but not searched is refused, not empty</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">attr</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_list_directory</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">/."</span> <span class="k">if</span> <span class="n">path</span> <span class="k">else</span> <span class="s2">"."</span><span class="p">):</span>
+            <span class="n">entry_path</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">"</span> <span class="k">if</span> <span class="n">path</span> <span class="k">else</span> <span class="n">name</span>
+            <span class="n">mode</span> <span class="o">=</span> <span class="n">attr</span><span class="o">.</span><span class="n">st_mode</span> <span class="ow">or</span> <span class="mi">0</span>  <span class="c1"># None if the server does not send it</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_IFMT</span><span class="p">(</span><span class="n">mode</span><span class="p">):</span>  <span class="c1"># it may leave the kind out of a listing</span>
+                <span class="n">mode</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mode_of</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">lstat</span><span class="p">,</span> <span class="n">entry_path</span><span class="p">)</span>
+            <span class="n">is_real_dir</span> <span class="o">=</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_ISDIR</span><span class="p">(</span><span class="n">mode</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_ISLNK</span><span class="p">(</span><span class="n">mode</span><span class="p">):</span>
+                <span class="n">mode</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mode_of_target</span><span class="p">(</span><span class="n">entry_path</span><span class="p">)</span>
+            <span class="k">yield</span> <span class="n">entry_path</span><span class="p">,</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_ISDIR</span><span class="p">(</span><span class="n">mode</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">is_real_dir</span> <span class="ow">and</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">level</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span><span class="p">):</span>
                 <span class="k">try</span><span class="p">:</span>
-                    <span class="n">ftype</span><span class="p">,</span> <span class="n">relpath</span> <span class="o">=</span> <span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"</span><span class="se">\t</span><span class="s2">"</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
-                <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
-                    <span class="k">continue</span>
-                <span class="n">is_dir</span> <span class="o">=</span> <span class="n">ftype</span> <span class="o">==</span> <span class="s2">"d"</span>
-                <span class="k">yield</span> <span class="n">relpath</span><span class="p">,</span> <span class="n">is_dir</span>
-        <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Warning: Error walking directory using exec_command: </span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+                    <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk_sftp</span><span class="p">(</span><span class="n">entry_path</span><span class="p">,</span> <span class="n">level</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+                <span class="k">except</span> <span class="ne">PermissionError</span><span class="p">:</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_warn_unread</span><span class="p">(</span><span class="n">entry_path</span><span class="p">)</span>
+                <span class="k">except</span> <span class="ne">FileNotFoundError</span><span class="p">:</span>
+                    <span class="k">pass</span>  <span class="c1"># removed since its parent was listed</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_mode_of</span><span class="p">(</span><span class="n">ask</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""The mode that ``ask`` (``stat`` or ``lstat``) gives, 0 where there is nothing to</span>
+<span class="sd">        see: removed since, a link to nothing, or refused. Any other failure is raised."""</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">ask</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">st_mode</span> <span class="ow">or</span> <span class="mi">0</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">FileNotFoundError</span><span class="p">,</span> <span class="ne">PermissionError</span><span class="p">):</span>
+            <span class="k">return</span> <span class="mi">0</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_mode_of_target</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""The mode of what the link ``path`` leads to, 0 if it can't be followed. Only the</span>
+<span class="sd">        link is at fault then (a loop, a target too long), so the listing goes on."""</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_mode_of</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">stat</span><span class="p">,</span> <span class="n">path</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">TimeoutError</span><span class="p">:</span>
+            <span class="k">raise</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
+            <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"The link </span><span class="si">{</span><span class="n">path</span><span class="si">!r}</span><span class="s2"> could not be followed on the server (</span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="s2">): it is "</span>
+                <span class="s2">"listed as a file"</span><span class="p">,</span>
+                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="mi">0</span>
+
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_warn_unread</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Not all of </span><span class="si">{</span><span class="n">path</span><span class="si">!r}</span><span class="s2"> could be read on the server: the listing leaves that out"</span><span class="p">,</span>
+            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_check_path_depth</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
@@ -1059,30 +1160,6 @@
         <span class="k">if</span> <span class="n">is_dir</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dir_access</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Directory access is disabled: </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-        <span class="c1"># If the key contains slashes, it might be a nested path</span>
-        <span class="k">if</span> <span class="s2">"/"</span> <span class="ow">in</span> <span class="n">path</span><span class="p">:</span>
-            <span class="n">dir_part</span><span class="p">,</span> <span class="n">file_part</span> <span class="o">=</span> <span class="n">split_path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-
-            <span class="c1"># Check if directory part exists</span>
-            <span class="k">if</span> <span class="n">dir_part</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_path_exists</span><span class="p">(</span><span class="n">dir_part</span><span class="p">):</span>
-                <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Directory part does not exist: </span><span class="si">{</span><span class="n">dir_part</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-
-            <span class="c1"># Check if the whole path is a directory</span>
-            <span class="k">if</span> <span class="n">is_dir</span><span class="p">:</span>
-                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_subdir_store</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-
-            <span class="c1"># Try to open as a file</span>
-            <span class="k">try</span><span class="p">:</span>
-                <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"rb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
-                    <span class="n">content</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">read</span><span class="p">()</span>
-                    <span class="c1"># If encoding is specified, decode the bytes to string</span>
-                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_encoding</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                        <span class="n">content</span> <span class="o">=</span> <span class="n">content</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_encoding</span><span class="p">)</span>
-                    <span class="k">return</span> <span class="n">content</span>
-            <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Error reading file </span><span class="si">{</span><span class="n">k</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-
-        <span class="c1"># Handle direct directory or file access (no slashes)</span>
         <span class="k">if</span> <span class="n">is_dir</span><span class="p">:</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_subdir_store</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
 
@@ -1095,80 +1172,43 @@
                     <span class="n">content</span> <span class="o">=</span> <span class="n">content</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_encoding</span><span class="p">)</span>
                 <span class="k">return</span> <span class="n">content</span>
         <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Error reading file </span><span class="si">{</span><span class="n">k</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Iterate over files and subdirectories recursively based on max_levels.</span>
 <span class="sd">        Respects include_directories setting to control whether directories are yielded.</span>
+<span class="sd">        Raises (``OSError``) if the server cannot be asked or the folder cannot be read.</span>
 <span class="sd">        """</span>
-        <span class="n">max_levels</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span>
-
-        <span class="k">if</span> <span class="n">max_levels</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="c1"># Single-level listing can remain SFTP-based for simplicity</span>
-            <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_list_directory</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">entries</span><span class="p">:</span>
-                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_dir</span><span class="p">(</span><span class="n">entry</span><span class="p">):</span>
-                    <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span><span class="p">:</span>
-                        <span class="k">yield</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">entry</span><span class="si">}</span><span class="s2">/"</span>
-                <span class="k">else</span><span class="p">:</span>
-                    <span class="k">yield</span> <span class="n">entry</span>
-            <span class="k">return</span>
-
-        <span class="c1"># Recursive/Unlimited: use single remote 'find' for efficiency</span>
-        <span class="n">seen</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
-        <span class="k">for</span> <span class="n">path</span><span class="p">,</span> <span class="n">is_dir</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk_directory</span><span class="p">(</span><span class="s2">"."</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">max_levels</span><span class="p">):</span>
-            <span class="k">if</span> <span class="n">is_dir</span><span class="p">:</span>
-                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span><span class="p">:</span>
-                    <span class="n">key</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">/"</span>
-                    <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">seen</span><span class="p">:</span>
-                        <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-                        <span class="k">yield</span> <span class="n">key</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="k">if</span> <span class="n">path</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">seen</span><span class="p">:</span>
-                    <span class="n">seen</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-                    <span class="k">yield</span> <span class="n">path</span>
+        <span class="k">for</span> <span class="n">path</span><span class="p">,</span> <span class="n">is_dir</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk</span><span class="p">():</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">is_dir</span><span class="p">:</span>
+                <span class="k">yield</span> <span class="n">path</span>
+            <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span><span class="p">:</span>
+                <span class="k">yield</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">/"</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__len__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Return the number of entries up to max_levels deep.</span>
+<span class="sd">        Return the number of entries that iteration yields.</span>
 <span class="sd">        """</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="c1"># Use remote count via find to avoid streaming all results back</span>
-            <span class="n">quoted_root</span> <span class="o">=</span> <span class="n">shlex</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span><span class="p">)</span>
-            <span class="n">max_levels</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_levels</span>
-            <span class="n">maxdepth_clause</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"-maxdepth </span><span class="si">{</span><span class="n">max_levels</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2"> "</span> <span class="k">if</span> <span class="n">max_levels</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">""</span>
-            <span class="p">)</span>
-            <span class="n">prune_hidden</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="s2">"</span><span class="se">\\</span><span class="s2">( -path './.*' -o -path '*/.*' </span><span class="se">\\</span><span class="s2">) -prune -o "</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_hidden</span>
-                <span class="k">else</span> <span class="s2">""</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span><span class="p">:</span>
-                <span class="n">type_clause</span> <span class="o">=</span> <span class="s2">"</span><span class="se">\\</span><span class="s2">( -type f -o -type d </span><span class="se">\\</span><span class="s2">)"</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">type_clause</span> <span class="o">=</span> <span class="s2">"-type f"</span>
-            <span class="n">find_cmd</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"find . -mindepth 1 </span><span class="si">{</span><span class="n">maxdepth_clause</span><span class="si">}{</span><span class="n">prune_hidden</span><span class="si">}{</span><span class="n">type_clause</span><span class="si">}</span><span class="s2"> -print | wc -l"</span>
-            <span class="n">cmd</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"set -e; cd -P -- </span><span class="si">{</span><span class="n">quoted_root</span><span class="si">}</span><span class="s2"> 2&gt;/dev/null || exit 1; </span><span class="si">{</span><span class="n">find_cmd</span><span class="si">}</span><span class="s2">"</span>
-            <span class="n">stdin</span><span class="p">,</span> <span class="n">stdout</span><span class="p">,</span> <span class="n">stderr</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ssh</span><span class="o">.</span><span class="n">exec_command</span><span class="p">(</span><span class="n">cmd</span><span class="p">)</span>
-            <span class="n">out</span> <span class="o">=</span> <span class="n">stdout</span><span class="o">.</span><span class="n">read</span><span class="p">()</span><span class="o">.</span><span class="n">decode</span><span class="p">()</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
-            <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">out</span><span class="p">)</span> <span class="k">if</span> <span class="n">out</span><span class="o">.</span><span class="n">isdigit</span><span class="p">()</span> <span class="k">else</span> <span class="mi">0</span>
-        <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
-            <span class="c1"># Fallback to iterating if remote counting fails</span>
-            <span class="k">return</span> <span class="nb">sum</span><span class="p">(</span><span class="mi">1</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="bp">self</span><span class="p">)</span>
+        <span class="k">return</span> <span class="nb">sum</span><span class="p">(</span>
+            <span class="mi">1</span>
+            <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">is_dir</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk</span><span class="p">()</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">is_dir</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span>
+        <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__contains__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">k</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Check if a file or directory exists.</span>
 <span class="sd">        Supports path-based keys with slashes for nested files.</span>
 <span class="sd">        Respects max_levels constraint based on strict_contains setting.</span>
+<span class="sd">        Raises (``OSError``) when the server does not say whether the key exists.</span>
 
 <span class="sd">        See https://github.com/i2mint/sshdol/issues/1#issuecomment-2714508482</span>
 <span class="sd">        """</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="n">path</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_confined_path</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">KeyError</span><span class="p">:</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">KeyError</span><span class="p">,</span> <span class="ne">UnicodeEncodeError</span><span class="p">):</span>  <span class="c1"># paths are sent as UTF-8</span>
             <span class="k">return</span> <span class="kc">False</span>
 
         <span class="c1"># Check if path exceeds allowed depth</span>
@@ -1180,7 +1220,6 @@
             <span class="c1"># In non-strict mode, just return False for paths beyond max_levels</span>
             <span class="k">return</span> <span class="kc">False</span>
 
-        <span class="c1"># For direct contains check, use efficient remote existence test</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_path_exists</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__del__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1274,7 +1313,8 @@
                 <span class="k">return</span> <span class="kc">True</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Path exists but is not a directory: </span><span class="si">{</span><span class="n">dir_path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="c1"># Directory doesn't exist, create it if allowed</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_create_dirs</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span>
@@ -1291,6 +1331,7 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">dir_path</span><span class="p">)</span>
                 <span class="k">return</span> <span class="kc">True</span>
             <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
                 <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Failed to create directory </span><span class="si">{</span><span class="n">dir_path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__setitem__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span><span class="p">):</span>
@@ -1328,6 +1369,7 @@
             <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="s2">"wb"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
                 <span class="n">f</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
         <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Error writing to file </span><span class="si">{</span><span class="n">k</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__delitem__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">k</span><span class="p">):</span>
@@ -1338,7 +1380,8 @@
 
         <span class="k">try</span><span class="p">:</span>
             <span class="n">is_link</span> <span class="o">=</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_ISLNK</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">lstat</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">st_mode</span><span class="p">)</span>
-        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">except</span> <span class="ne">OSError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
 
         <span class="k">try</span><span class="p">:</span>
@@ -1347,7 +1390,10 @@
             <span class="c1"># Check if it's a directory</span>
             <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_dir</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
                 <span class="c1"># Check if it's empty</span>
-                <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_list_directory</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+                <span class="k">try</span><span class="p">:</span>
+                    <span class="n">entries</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_list_directory</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+                <span class="k">except</span> <span class="ne">PermissionError</span><span class="p">:</span>
+                    <span class="n">entries</span> <span class="o">=</span> <span class="p">[]</span>  <span class="c1"># rmdir itself refuses a folder that is not empty</span>
                 <span class="k">if</span> <span class="n">entries</span><span class="p">:</span>
                     <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Cannot delete non-empty directory: </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">rmdir</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
@@ -1356,6 +1402,7 @@
         <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="ne">KeyError</span><span class="p">):</span>
                 <span class="k">raise</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Error deleting </span><span class="si">{</span><span class="n">k</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_mkdir_path</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
@@ -1367,7 +1414,11 @@
         <span class="n">path</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_confined_path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
 
         <span class="c1"># Check if directory already exists</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_path_exists</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">exists</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_path_exists</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">PermissionError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Failed to create directory </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">exists</span><span class="p">:</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_is_dir</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
                 <span class="k">if</span> <span class="ow">not</span> <span class="n">exist_ok</span><span class="p">:</span>
                     <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Directory already exists: </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -1383,6 +1434,7 @@
             <span class="k">try</span><span class="p">:</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
             <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_raise_if_disconnected</span><span class="p">(</span><span class="n">e</span><span class="p">)</span>
                 <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Failed to create directory </span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="n">e</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">path</span>
 
@@ -1616,7 +1668,7 @@
       
     </aside>
   </div>
-</div><script src="../../_static/documentation_options.js?v=2a6a9ca9"></script>
+</div><script src="../../_static/documentation_options.js?v=0adb0642"></script>
     <script src="../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

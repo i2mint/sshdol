@@ -10,7 +10,7 @@
 - [sshdol.base](_autosummary/sshdol.base.html.md): Base functionality for sshdol.
 - [sshdol.ops](_autosummary/sshdol.ops.html.md): Key-taking and scope-wide operations, as free functions over the caller’s (possibly wrapped) store.
 - [For AI agents](ai-agents.html.md): sshdol ships artifacts for coding agents alongside its code. This page lists
-- [About this build](about-this-build.html.md): This documentation was built on 2026-12-23 15:48 UTC from commit 6ca061c on branch master, for sshdo...
+- [About this build](about-this-build.html.md): This documentation was built on 2026-12-29 19:26 UTC from commit b1d5d93 on branch master, for sshdo...
 
 ## Optional
 
