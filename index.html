@@ -352,7 +352,7 @@
     <span class="n">src</span><span class="p">,</span>
     <span class="s2">"/local/target/folder"</span><span class="p">,</span>
     <span class="n">delete_mode</span><span class="o">=</span><span class="s2">"recycle"</span><span class="p">,</span>  <span class="c1"># uses rsync --backup/--backup-dir</span>
-    <span class="n">recycle_bin</span><span class="o">=</span><span class="s2">"~/.Trash"</span><span class="p">,</span>  <span class="c1"># optional (defaults OS-specifically)</span>
+    <span class="n">recycle_bin</span><span class="o">=</span><span class="s2">"~/.Trash"</span><span class="p">,</span>  <span class="c1"># optional, a local folder (defaults OS-specifically)</span>
 <span class="p">)</span>
 </pre></div>
 </div>
@@ -426,7 +426,8 @@
 <h3>Directory Creation<a class="headerlink" href="#directory-creation" title="Link to this heading">¶</a></h3>
 <p>Automatically create directories when writing to nested paths:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Create directories as needed when writing</span>
-<span class="n">s</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">create_dirs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="c1"># (max_levels=None: at any depth; the default, 0, is the root folder only)</span>
+<span class="n">s</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">create_dirs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">max_levels</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 
 <span class="c1"># This will create all necessary directories</span>
 <span class="n">s</span><span class="p">[</span><span class="s2">"new/path/to/file.txt"</span><span class="p">]</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"content with auto-created directories"</span>
@@ -483,7 +484,7 @@ maps the key through any <code class="docutils literal notranslate"><span class=
 directories automatically, at the moment you want to write in them
 (sort of like what github and some blob storage systems do):</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Create a store with directory creation enabled</span>
-<span class="n">s</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">create_dirs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">s</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">create_dirs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">max_levels</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 
 <span class="n">s</span><span class="p">[</span><span class="s2">"some_folder/that/did/not/exist/README.md"</span><span class="p">]</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"Write me!"</span>
 </pre></div>
@@ -497,8 +498,10 @@ directories automatically, at the moment you want to write in them
 <span class="c1"># List files up to 2 levels deep</span>
 <span class="n">files</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">s</span><span class="p">)</span>  <span class="c1"># [..., 'dir1/', 'dir1/dir2/', 'dir1/dir2/file.txt', ...]</span>
 
-<span class="c1"># You can still access deeper files directly</span>
-<span class="n">deep_content</span> <span class="o">=</span> <span class="n">s</span><span class="p">[</span><span class="s2">"dir1/dir2/dir3/dir4/file.txt"</span><span class="p">]</span>
+<span class="c1"># Deeper files are out of its reach: reading or writing one is a KeyError.</span>
+<span class="c1"># Get to them through their folder, or with a store without the limit</span>
+<span class="n">deep_content</span> <span class="o">=</span> <span class="n">s</span><span class="p">[</span><span class="s2">"dir1/dir2/"</span><span class="p">][</span><span class="s2">"dir3/dir4/file.txt"</span><span class="p">]</span>
+<span class="n">deep_content</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">max_levels</span><span class="o">=</span><span class="kc">None</span><span class="p">)[</span><span class="s2">"dir1/dir2/dir3/dir4/file.txt"</span><span class="p">]</span>
 </pre></div>
 </div>
 </section>
@@ -512,7 +515,7 @@ directories automatically, at the moment you want to write in them
 </section>
 </section>
 
-<p class="epythet-provenance" style="font-size:.8em;opacity:.65;margin-top:2.5em;text-align:right">built 2026-12-29 19:26 UTC from <a href="https://github.com/i2mint/sshdol/commit/b1d5d93d7d39852334529c5dcefa044127a6224a">b1d5d93</a> (master) · sshdol 0.0.16 · <a href="about-this-build.html">about this build</a></p>
+<p class="epythet-provenance" style="font-size:.8em;opacity:.65;margin-top:2.5em;text-align:right">built 2026-12-29 20:14 UTC from <a href="https://github.com/i2mint/sshdol/commit/c1089440719f64655b5293fb9fcd9457d8d93612">c108944</a> (master) · sshdol 0.0.17 · <a href="about-this-build.html">about this build</a></p>
         </article>
       </div>
       <footer>
@@ -587,7 +590,7 @@ directories automatically, at the moment you want to write in them
       
     </aside>
   </div>
-</div><script src="_static/documentation_options.js?v=0adb0642"></script>
+</div><script src="_static/documentation_options.js?v=a39b7224"></script>
     <script src="_static/doctools.js?v=fd6eb6e6"></script>
     <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/scripts/furo.js?v=46bd48cc"></script>

@@ -1,4 +1,4 @@
-> built 2026-12-29 19:26 UTC from b1d5d93 (master) · sshdol 0.0.16. Details: build_info.json
+> built 2026-12-29 20:14 UTC from c108944 (master) · sshdol 0.0.17. Details: build_info.json
 
 # index.html.md
 
@@ -110,7 +110,7 @@ sync_to(
     src,
     "/local/target/folder",
     delete_mode="recycle",  # uses rsync --backup/--backup-dir
-    recycle_bin="~/.Trash",  # optional (defaults OS-specifically)
+    recycle_bin="~/.Trash",  # optional, a local folder (defaults OS-specifically)
 )
 ```
 
@@ -190,7 +190,8 @@ Automatically create directories when writing to nested paths:
 
 ```python
 # Create directories as needed when writing
-s = SshFiles(host="myserver", create_dirs=True)
+# (max_levels=None: at any depth; the default, 0, is the root folder only)
+s = SshFiles(host="myserver", create_dirs=True, max_levels=None)
 
 # This will create all necessary directories
 s["new/path/to/file.txt"] = b"content with auto-created directories"
@@ -250,7 +251,7 @@ directories automatically, at the moment you want to write in them
 
 ```python
 # Create a store with directory creation enabled
-s = SshFiles(host="myserver", create_dirs=True)
+s = SshFiles(host="myserver", create_dirs=True, max_levels=None)
 
 s["some_folder/that/did/not/exist/README.md"] = b"Write me!"
 ```
@@ -264,8 +265,10 @@ s = SshFiles(host="myserver", max_levels=2)
 # List files up to 2 levels deep
 files = list(s)  # [..., 'dir1/', 'dir1/dir2/', 'dir1/dir2/file.txt', ...]
 
-# You can still access deeper files directly
-deep_content = s["dir1/dir2/dir3/dir4/file.txt"]
+# Deeper files are out of its reach: reading or writing one is a KeyError.
+# Get to them through their folder, or with a store without the limit
+deep_content = s["dir1/dir2/"]["dir3/dir4/file.txt"]
+deep_content = SshFiles(host="myserver", max_levels=None)["dir1/dir2/dir3/dir4/file.txt"]
 ```
 
 ## License
@@ -380,10 +383,10 @@ Read-write interface to files on a remote SSH server.
 >>> s['file.txt'] = 'Hello, world!'
 ```
 
-Write to nested paths with directory creation
+Write to nested paths, as deep as `max_levels` allows, with directory creation
 
 ```pycon
->>> s = SshFiles(host="myserver", create_dirs=True)
+>>> s = SshFiles(host="myserver", create_dirs=True, max_levels=None)
 >>> s['dir1/dir2/file.txt'] = b'Nested content'
 ```
 
@@ -667,18 +670,16 @@ This site publishes the same documentation in forms that fit an agent’s contex
 
 # About this build
 
-This documentation was built on **2026-12-29 19:26 UTC** from commit b1d5d93 on branch master, for **sshdol 0.0.16** (from pyproject.toml).
+This documentation was built on **2026-12-29 20:14 UTC** from commit c108944 on branch master, for **sshdol 0.0.17** (from pyproject.toml).
 
-#### WARNING
-The documentation and the package may be misaligned:
-
-- The documented version (0.0.16) is behind the latest release on PyPI (0.0.17): `pip install sshdol` gives newer code than these docs describe.
+#### NOTE
+Nothing suggests a mismatch: the tree was clean at the commit above, and the documented version is the one on PyPI.
 
 ## Source
 
 |                     |                                          |
 |---------------------|------------------------------------------|
-| Commit              | b1d5d93d7d39852334529c5dcefa044127a6224a |
+| Commit              | c1089440719f64655b5293fb9fcd9457d8d93612 |
 | Branch              | master                                   |
 | Tags at this commit | none                                     |
 | Working tree        | clean                                    |
@@ -689,9 +690,9 @@ The documentation and the package may be misaligned:
 |              |                                                                               |
 |--------------|-------------------------------------------------------------------------------|
 | Repository   | i2mint/sshdol                                                                 |
-| Run          | 52595876185                                                                   |
+| Run          | 52604471507                                                                   |
 | Ref          | refs/heads/master                                                             |
-| Event commit | b1d5d93d7d39852334529c5dcefa044127a6224a (in the history of the built commit) |
+| Event commit | c1089440719f64655b5293fb9fcd9457d8d93612 (in the history of the built commit) |
 
 ## Tools
 
@@ -716,13 +717,13 @@ The documentation and the package may be misaligned:
 
 ## Package on PyPI
 
-Latest release: 0.0.17, newer than the documented version (0.0.16).
+Latest release: 0.0.17, the same as the documented version.
 
 ## Reproduce
 
 ```bash
 git clone https://github.com/i2mint/sshdol && cd sshdol
-git checkout b1d5d93d7d39852334529c5dcefa044127a6224a
+git checkout c1089440719f64655b5293fb9fcd9457d8d93612
 pip install "epythet==0.2.36"
 epythet quickstart . --ignore tests/ scrap/ examples/
 ```

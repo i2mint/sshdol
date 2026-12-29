@@ -268,9 +268,11 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">MutableMapping</span><span class="p">,</span> <span class="n">Iterator</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">errno</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">stat</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">shutil</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
@@ -625,6 +627,81 @@
 
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_resolve_recycle_bin</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">target</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The real path of ``recycle_bin``: rsync does not expand ``~``, reads a relative path</span>
+<span class="sd">    from the target, not from the current directory, and may remove a link on the way."""</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">fspath</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"recycle_bin is empty"</span><span class="p">)</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">realpath</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">expanduser</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">path</span> <span class="o">==</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">realpath</span><span class="p">(</span><span class="n">target</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"recycle_bin is the target itself: </span><span class="si">{</span><span class="n">recycle_bin</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">path</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_protect_if_inside</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">target</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""The rsync arguments that keep ``recycle_bin`` out of the deletions in ``target``"""</span>
+    <span class="n">inside</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">relpath</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">realpath</span><span class="p">(</span><span class="n">target</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">inside</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">sep</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">os</span><span class="o">.</span><span class="n">pardir</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">[]</span>
+    <span class="n">inside</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">sub</span><span class="p">(</span><span class="sa">r</span><span class="s2">"([</span><span class="se">\\</span><span class="s2">*?\[])"</span><span class="p">,</span> <span class="sa">r</span><span class="s2">"</span><span class="se">\\</span><span class="s2">\1"</span><span class="p">,</span> <span class="n">inside</span><span class="p">)</span>
+    <span class="k">return</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"--filter=protect /</span><span class="si">{</span><span class="n">inside</span><span class="si">}</span><span class="s2">/***"</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_reserve</span><span class="p">(</span><span class="n">folder</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">is_dir</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Make ``folder/name``, numbered (``name.2.txt``) if something else is there, so that</span>
+<span class="sd">    no other sync takes it. A folder that is there already is shared."""</span>
+    <span class="n">stem</span><span class="p">,</span> <span class="n">extension</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">splitext</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">is_dir</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">fsencode</span><span class="p">(</span><span class="n">extension</span><span class="p">))</span> <span class="o">&gt;</span> <span class="n">MAX_NAME_BYTES</span> <span class="o">//</span> <span class="mi">2</span><span class="p">:</span>  <span class="c1"># not one, then</span>
+        <span class="n">stem</span><span class="p">,</span> <span class="n">extension</span> <span class="o">=</span> <span class="n">name</span><span class="p">,</span> <span class="s2">""</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">number</span> <span class="ow">in</span> <span class="n">itertools</span><span class="o">.</span><span class="n">count</span><span class="p">(</span><span class="mi">2</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">is_dir</span><span class="p">:</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="mo">0o700</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">close</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">O_CREAT</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">O_EXCL</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">O_WRONLY</span><span class="p">,</span> <span class="mo">0o600</span><span class="p">))</span>
+            <span class="k">return</span> <span class="n">path</span>
+        <span class="k">except</span> <span class="ne">FileExistsError</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">is_dir</span> <span class="ow">and</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isdir</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">islink</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+                <span class="k">return</span> <span class="n">path</span>
+        <span class="n">end</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">".</span><span class="si">{</span><span class="n">number</span><span class="si">}{</span><span class="n">extension</span><span class="si">}</span><span class="s2">"</span>
+        <span class="k">while</span> <span class="nb">len</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">fsencode</span><span class="p">(</span><span class="n">stem</span> <span class="o">+</span> <span class="n">end</span><span class="p">))</span> <span class="o">&gt;</span> <span class="n">MAX_NAME_BYTES</span><span class="p">:</span>
+            <span class="n">stem</span> <span class="o">=</span> <span class="n">stem</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+        <span class="n">path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">stem</span> <span class="o">+</span> <span class="n">end</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_file_away</span><span class="p">(</span><span class="n">incoming</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">recycle_bin</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Move what is in the folder ``incoming`` to the same place in ``recycle_bin``, next to</span>
+<span class="sd">    what is there already, and remove ``incoming``. After an error, the rest is still in it.</span>
+<span class="sd">    """</span>
+    <span class="n">places</span> <span class="o">=</span> <span class="p">{</span><span class="n">incoming</span><span class="p">:</span> <span class="n">recycle_bin</span><span class="p">}</span>
+    <span class="n">made</span> <span class="o">=</span> <span class="p">{}</span>  <span class="c1"># the folders made here, and what they were like</span>
+    <span class="k">for</span> <span class="n">folder</span><span class="p">,</span> <span class="n">dirs</span><span class="p">,</span> <span class="n">files</span> <span class="ow">in</span> <span class="n">os</span><span class="o">.</span><span class="n">walk</span><span class="p">(</span><span class="n">incoming</span><span class="p">):</span>
+        <span class="n">place</span> <span class="o">=</span> <span class="n">places</span><span class="p">[</span><span class="n">folder</span><span class="p">]</span>
+        <span class="n">was_there</span> <span class="o">=</span> <span class="p">{</span><span class="o">*</span><span class="n">os</span><span class="o">.</span><span class="n">listdir</span><span class="p">(</span><span class="n">place</span><span class="p">)}</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">dirs</span><span class="p">:</span>
+            <span class="n">path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">islink</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+                <span class="n">files</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+                <span class="k">continue</span>
+            <span class="n">was</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">lstat</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>  <span class="c1"># rsync gives it the owner and mode of the original</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">chmod</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="mo">0o700</span><span class="p">)</span>
+            <span class="n">places</span><span class="p">[</span><span class="n">path</span><span class="p">]</span> <span class="o">=</span> <span class="n">_reserve</span><span class="p">(</span><span class="n">place</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">is_dir</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">places</span><span class="p">[</span><span class="n">path</span><span class="p">])</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">was_there</span><span class="p">:</span>
+                <span class="n">made</span><span class="p">[</span><span class="n">places</span><span class="p">[</span><span class="n">path</span><span class="p">]]</span> <span class="o">=</span> <span class="n">was</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">files</span><span class="p">:</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">name</span><span class="p">),</span> <span class="n">_reserve</span><span class="p">(</span><span class="n">place</span><span class="p">,</span> <span class="n">name</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">folder</span> <span class="ow">in</span> <span class="nb">reversed</span><span class="p">(</span><span class="n">places</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">rmdir</span><span class="p">(</span><span class="n">folder</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">path</span><span class="p">,</span> <span class="n">was</span> <span class="ow">in</span> <span class="n">made</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+        <span class="n">mode</span> <span class="o">=</span> <span class="n">stat</span><span class="o">.</span><span class="n">S_IMODE</span><span class="p">(</span><span class="n">was</span><span class="o">.</span><span class="n">st_mode</span><span class="p">)</span> <span class="o">|</span> <span class="mo">0o700</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">chown</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">was</span><span class="o">.</span><span class="n">st_uid</span><span class="p">,</span> <span class="n">was</span><span class="o">.</span><span class="n">st_gid</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>  <span class="c1"># its mode is not for another group to use</span>
+            <span class="n">mode</span> <span class="o">=</span> <span class="mo">0o700</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">chmod</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">mode</span><span class="p">)</span>
+
+
 <div class="viewcode-block" id="SshFilesReader">
 <a class="viewcode-back" href="../../_autosummary/sshdol.base.html#sshdol.base.SshFilesReader">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">SshFilesReader</span><span class="p">(</span><span class="n">Mapping</span><span class="p">):</span>
@@ -810,7 +887,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ssh</span><span class="o">.</span><span class="n">open_sftp</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">rootdir</span> <span class="o">=</span> <span class="n">rootdir</span>
         <span class="c1"># Save connection details for auxiliary operations like rsync</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_conn_user</span> <span class="o">=</span> <span class="n">user</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_conn_user</span> <span class="o">=</span> <span class="n">user</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ssh</span><span class="o">.</span><span class="n">get_transport</span><span class="p">()</span><span class="o">.</span><span class="n">get_username</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_conn_host</span> <span class="o">=</span> <span class="n">url</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_conn_port</span> <span class="o">=</span> <span class="n">port</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_conn_key_filename</span> <span class="o">=</span> <span class="n">key_filename</span>
@@ -949,16 +1026,18 @@
             <span class="k">raise</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_is_too_long</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
-        <span class="n">whole_path</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">getcwd</span><span class="p">()</span><span class="w"> </span><span class="ow">or</span><span class="w"> </span><span class="s1">''</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">path</span><span class="si">}</span><span class="s2">"</span>
-        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">whole_path</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span> <span class="o">&gt;=</span> <span class="n">MAX_PATH_BYTES</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
-            <span class="nb">len</span><span class="p">(</span><span class="n">name</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span> <span class="o">&gt;</span> <span class="n">MAX_NAME_BYTES</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">path</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span>
+        <span class="n">path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">fsencode</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+        <span class="n">whole_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">fsencode</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">getcwd</span><span class="p">()</span> <span class="ow">or</span> <span class="s2">""</span><span class="p">)</span> <span class="o">+</span> <span class="sa">b</span><span class="s2">"/"</span> <span class="o">+</span> <span class="n">path</span>
+        <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">whole_path</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">MAX_PATH_BYTES</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span>
+            <span class="nb">len</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="o">&gt;</span> <span class="n">MAX_NAME_BYTES</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">path</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="sa">b</span><span class="s2">"/"</span><span class="p">)</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_target</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""The target of the link ``path``, ``""`` if there is none to be had"""</span>
+<span class="w">        </span><span class="sd">"""The target of the link ``path`` (bytes if it is not UTF-8), ``""`` if there is</span>
+<span class="sd">        none to be had"""</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sftp</span><span class="o">.</span><span class="n">readlink</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">""</span>
-        <span class="k">except</span> <span class="p">(</span><span class="ne">OSError</span><span class="p">,</span> <span class="ne">UnicodeDecodeError</span><span class="p">):</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">OSError</span><span class="p">,</span> <span class="ne">UnicodeDecodeError</span><span class="p">,</span> <span class="n">paramiko</span><span class="o">.</span><span class="n">SFTPError</span><span class="p">,</span> <span class="n">paramiko</span><span class="o">.</span><span class="n">SSHException</span><span class="p">):</span>
             <span class="k">return</span> <span class="s2">""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_list_directory</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="s2">"."</span><span class="p">):</span>
@@ -1192,9 +1271,7 @@
 <span class="sd">        Return the number of entries that iteration yields.</span>
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="nb">sum</span><span class="p">(</span>
-            <span class="mi">1</span>
-            <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">is_dir</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk</span><span class="p">()</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">is_dir</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span>
+            <span class="mi">1</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">is_dir</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_walk</span><span class="p">()</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">is_dir</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_include_directories</span>
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__contains__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">k</span><span class="p">):</span>
@@ -1251,9 +1328,9 @@
 <span class="sd">        &gt;&gt;&gt; s = SshFiles(host="myserver", encoding="utf-8")  # doctest: +SKIP</span>
 <span class="sd">        &gt;&gt;&gt; s['file.txt'] = 'Hello, world!'  # doctest: +SKIP</span>
 
-<span class="sd">        Write to nested paths with directory creation</span>
+<span class="sd">        Write to nested paths, as deep as ``max_levels`` allows, with directory creation</span>
 
-<span class="sd">        &gt;&gt;&gt; s = SshFiles(host="myserver", create_dirs=True)  # doctest: +SKIP</span>
+<span class="sd">        &gt;&gt;&gt; s = SshFiles(host="myserver", create_dirs=True, max_levels=None)  # doctest: +SKIP</span>
 <span class="sd">        &gt;&gt;&gt; s['dir1/dir2/file.txt'] = b'Nested content'  # doctest: +SKIP</span>
 <span class="sd">    """</span>
 
@@ -1500,10 +1577,16 @@
 <span class="sd">                - 'during'  -&gt; --delete-during</span>
 <span class="sd">                - 'recycle' -&gt; move would-be deletions into recycle_bin using --backup/--backup-dir</span>
 <span class="sd">                If None, rsync uses its default timing when --delete is set.</span>
-<span class="sd">            recycle_bin: When delete_mode='recycle', directory to store deleted items.</span>
+<span class="sd">            recycle_bin: When delete_mode='recycle', local directory to store deleted items.</span>
+<span class="sd">                ``~`` is expanded, and a relative path is one from the current directory.</span>
+<span class="sd">                Files keep their relative path, numbered if the bin has one there already.</span>
+<span class="sd">                rsync does not back up the links that ``--safe-links`` skips. A bin inside</span>
+<span class="sd">                ``target`` is kept by this mode only, not by another one that deletes.</span>
+<span class="sd">                If the call is interrupted, look in the bin's hidden ``.sshdol-*`` folder.</span>
 <span class="sd">                Defaults to the OS recycle location (macOS: ~/.Trash, Linux: ~/.local/share/Trash/files).</span>
 <span class="sd">            compress: If True, use -z compression.</span>
-<span class="sd">            extra_args: Additional rsync args (list of strings) to append. Unless the</span>
+<span class="sd">            extra_args: Additional rsync args (list of strings) to append. The mode</span>
+<span class="sd">                'recycle' sets ``--backup-dir`` and ``--suffix`` after them. Unless the</span>
 <span class="sd">                store has ``allow_escape=True``, link-following ones (``-L``, ``-k``,</span>
 <span class="sd">                ``--copy-links``, ``--copy-unsafe-links``, ``--copy-dirlinks``) are refused</span>
 <span class="sd">                and ``--safe-links`` is passed, which skips absolute symbolic links and</span>
@@ -1550,8 +1633,9 @@
         <span class="k">if</span> <span class="n">delete_mode</span> <span class="o">==</span> <span class="s2">"recycle"</span><span class="p">:</span>
             <span class="c1"># Recycle implies deletion plus backup to recycle bin dir</span>
             <span class="n">rsync_cmd</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">"--delete"</span><span class="p">)</span>
-            <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="n">rsync_cmd</span> <span class="o">+=</span> <span class="p">[</span><span class="s2">"--backup"</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"--backup-dir=</span><span class="si">{</span><span class="n">recycle_bin</span><span class="si">}</span><span class="s2">"</span><span class="p">]</span>
+            <span class="n">recycle_bin</span> <span class="o">=</span> <span class="n">_resolve_recycle_bin</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">,</span> <span class="n">target</span><span class="p">)</span>
+            <span class="n">rsync_cmd</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">"--backup"</span><span class="p">)</span>
+            <span class="n">rsync_cmd</span> <span class="o">+=</span> <span class="n">_protect_if_inside</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">,</span> <span class="n">target</span><span class="p">)</span>
         <span class="k">elif</span> <span class="n">delete_local_files_not_in_remote</span><span class="p">:</span>
             <span class="n">rsync_cmd</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s2">"--delete"</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">delete_mode</span><span class="p">:</span>
@@ -1595,8 +1679,15 @@
                     <span class="s2">"-s"</span>
                 <span class="p">)</span>  <span class="c1"># --protect-args: no remote-shell splitting (not for globs: above)</span>
             <span class="n">remote_root</span> <span class="o">+=</span> <span class="s2">"/"</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">_confined_path</span><span class="p">(</span><span class="n">subdir</span><span class="p">)</span><span class="o">.</span><span class="n">rstrip</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span>
-        <span class="n">remote_src</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_conn_user</span><span class="si">}</span><span class="s2">@</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_conn_host</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">remote_root</span><span class="si">}</span><span class="s2">/"</span>
+        <span class="n">user</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_conn_user</span><span class="si">}</span><span class="s2">@"</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_conn_user</span> <span class="k">else</span> <span class="s2">""</span>
+        <span class="n">remote_src</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">user</span><span class="si">}{</span><span class="bp">self</span><span class="o">.</span><span class="n">_conn_host</span><span class="si">}</span><span class="s2">:</span><span class="si">{</span><span class="n">remote_root</span><span class="si">}</span><span class="s2">/"</span>
         <span class="n">local_dst</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">target</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span>
+        <span class="n">incoming</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="n">delete_mode</span> <span class="o">==</span> <span class="s2">"recycle"</span><span class="p">:</span>
+            <span class="c1"># not to the bin directly: rsync would overwrite what is there</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">recycle_bin</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="n">incoming</span> <span class="o">=</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">mkdtemp</span><span class="p">(</span><span class="n">prefix</span><span class="o">=</span><span class="s2">".sshdol-"</span><span class="p">,</span> <span class="nb">dir</span><span class="o">=</span><span class="n">recycle_bin</span><span class="p">)</span>
+            <span class="n">rsync_cmd</span> <span class="o">+=</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"--backup-dir=</span><span class="si">{</span><span class="n">incoming</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"--suffix="</span><span class="p">]</span>
         <span class="n">rsync_cmd</span> <span class="o">+=</span> <span class="p">[</span><span class="n">remote_src</span><span class="p">,</span> <span class="n">local_dst</span><span class="p">]</span>
 
         <span class="c1"># Execute</span>
@@ -1610,7 +1701,10 @@
         <span class="k">except</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">CalledProcessError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"rsync failed with code </span><span class="si">{</span><span class="n">e</span><span class="o">.</span><span class="n">returncode</span><span class="si">}</span><span class="s2">:</span><span class="se">\n</span><span class="s2">STDOUT:</span><span class="se">\n</span><span class="si">{</span><span class="n">e</span><span class="o">.</span><span class="n">stdout</span><span class="si">}</span><span class="se">\n</span><span class="s2">STDERR:</span><span class="se">\n</span><span class="si">{</span><span class="n">e</span><span class="o">.</span><span class="n">stderr</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span></div>
+            <span class="p">)</span>
+        <span class="k">finally</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">incoming</span><span class="p">:</span>
+                <span class="n">_file_away</span><span class="p">(</span><span class="n">incoming</span><span class="p">,</span> <span class="n">recycle_bin</span><span class="p">)</span></div>
 
 
 
@@ -1668,7 +1762,7 @@
       
     </aside>
   </div>
-</div><script src="../../_static/documentation_options.js?v=0adb0642"></script>
+</div><script src="../../_static/documentation_options.js?v=a39b7224"></script>
     <script src="../../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../../_static/scripts/furo.js?v=46bd48cc"></script>

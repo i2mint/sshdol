@@ -359,8 +359,8 @@ be passed to the calling application).</p>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">s</span><span class="p">[</span><span class="s1">'file.txt'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'Hello, world!'</span>
 </pre></div>
 </div>
-<p>Write to nested paths with directory creation</p>
-<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">s</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">create_dirs</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<p>Write to nested paths, as deep as <code class="docutils literal notranslate"><span class="pre">max_levels</span></code> allows, with directory creation</p>
+<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">s</span> <span class="o">=</span> <span class="n">SshFiles</span><span class="p">(</span><span class="n">host</span><span class="o">=</span><span class="s2">"myserver"</span><span class="p">,</span> <span class="n">create_dirs</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">max_levels</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">s</span><span class="p">[</span><span class="s1">'dir1/dir2/file.txt'</span><span class="p">]</span> <span class="o">=</span> <span class="sa">b</span><span class="s1">'Nested content'</span>
 </pre></div>
 </div>
@@ -657,7 +657,7 @@ A key that <em>changed</em> is always refused by paramiko.</p>
       
     </aside>
   </div>
-</div><script src="../_static/documentation_options.js?v=0adb0642"></script>
+</div><script src="../_static/documentation_options.js?v=a39b7224"></script>
     <script src="../_static/doctools.js?v=fd6eb6e6"></script>
     <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="../_static/scripts/furo.js?v=46bd48cc"></script>

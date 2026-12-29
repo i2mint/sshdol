@@ -1,32 +1,32 @@
 {
   "schema_version": 1,
-  "built_at": "2026-12-29T19:26:05Z",
+  "built_at": "2026-12-29T20:14:37Z",
   "package": {
     "name": "sshdol",
-    "version": "0.0.16",
+    "version": "0.0.17",
     "display_name": "sshdol",
     "source": "pyproject.toml"
   },
   "git": {
     "available": true,
-    "commit": "b1d5d93d7d39852334529c5dcefa044127a6224a",
-    "short_commit": "b1d5d93",
+    "commit": "c1089440719f64655b5293fb9fcd9457d8d93612",
+    "short_commit": "c108944",
     "branch": "master",
     "tags": [],
     "dirty": false,
     "remote_url": "https://github.com/i2mint/sshdol",
-    "commit_url": "https://github.com/i2mint/sshdol/commit/b1d5d93d7d39852334529c5dcefa044127a6224a",
+    "commit_url": "https://github.com/i2mint/sshdol/commit/c1089440719f64655b5293fb9fcd9457d8d93612",
     "error": null
   },
   "ci": {
     "provider": "github",
     "repository": "i2mint/sshdol",
-    "sha": "b1d5d93d7d39852334529c5dcefa044127a6224a",
+    "sha": "c1089440719f64655b5293fb9fcd9457d8d93612",
     "sha_in_history": true,
     "ref": "refs/heads/master",
     "ref_name": "master",
-    "run_id": "52595876185",
-    "run_url": "https://github.com/i2mint/sshdol/actions/runs/52595876185",
+    "run_id": "52604471507",
+    "run_url": "https://github.com/i2mint/sshdol/actions/runs/52604471507",
     "server_url": "https://github.com"
   },
   "tools": {
@@ -61,15 +61,13 @@
   "pypi": {
     "checked": true,
     "latest": "0.0.17",
-    "relation": "behind",
+    "relation": "same",
     "error": null
   },
-  "reproduce": "git clone https://github.com/i2mint/sshdol && cd sshdol\ngit checkout b1d5d93d7d39852334529c5dcefa044127a6224a\npip install \"epythet==0.2.36\"\nepythet quickstart . --ignore tests/ scrap/ examples/",
+  "reproduce": "git clone https://github.com/i2mint/sshdol && cd sshdol\ngit checkout c1089440719f64655b5293fb9fcd9457d8d93612\npip install \"epythet==0.2.36\"\nepythet quickstart . --ignore tests/ scrap/ examples/",
   "warnings": [],
   "alignment": {
-    "aligned": false,
-    "notes": [
-      "The documented version (0.0.16) is behind the latest release on PyPI (0.0.17): `pip install sshdol` gives newer code than these docs describe."
-    ]
+    "aligned": true,
+    "notes": []
   }
 }

@@ -1,17 +1,15 @@
 # About this build
 
-This documentation was built on **2026-12-29 19:26 UTC** from commit b1d5d93 on branch master, for **sshdol 0.0.16** (from pyproject.toml).
+This documentation was built on **2026-12-29 20:14 UTC** from commit c108944 on branch master, for **sshdol 0.0.17** (from pyproject.toml).
 
-#### WARNING
-The documentation and the package may be misaligned:
-
-- The documented version (0.0.16) is behind the latest release on PyPI (0.0.17): `pip install sshdol` gives newer code than these docs describe.
+#### NOTE
+Nothing suggests a mismatch: the tree was clean at the commit above, and the documented version is the one on PyPI.
 
 ## Source
 
 |                     |                                          |
 |---------------------|------------------------------------------|
-| Commit              | b1d5d93d7d39852334529c5dcefa044127a6224a |
+| Commit              | c1089440719f64655b5293fb9fcd9457d8d93612 |
 | Branch              | master                                   |
 | Tags at this commit | none                                     |
 | Working tree        | clean                                    |
@@ -22,9 +20,9 @@ The documentation and the package may be misaligned:
 |              |                                                                               |
 |--------------|-------------------------------------------------------------------------------|
 | Repository   | i2mint/sshdol                                                                 |
-| Run          | 52595876185                                                                   |
+| Run          | 52604471507                                                                   |
 | Ref          | refs/heads/master                                                             |
-| Event commit | b1d5d93d7d39852334529c5dcefa044127a6224a (in the history of the built commit) |
+| Event commit | c1089440719f64655b5293fb9fcd9457d8d93612 (in the history of the built commit) |
 
 ## Tools
 
@@ -49,13 +47,13 @@ The documentation and the package may be misaligned:
 
 ## Package on PyPI
 
-Latest release: 0.0.17, newer than the documented version (0.0.16).
+Latest release: 0.0.17, the same as the documented version.
 
 ## Reproduce
 
 ```bash
 git clone https://github.com/i2mint/sshdol && cd sshdol
-git checkout b1d5d93d7d39852334529c5dcefa044127a6224a
+git checkout c1089440719f64655b5293fb9fcd9457d8d93612
 pip install "epythet==0.2.36"
 epythet quickstart . --ignore tests/ scrap/ examples/
 ```

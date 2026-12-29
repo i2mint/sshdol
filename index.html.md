@@ -106,7 +106,7 @@ sync_to(
     src,
     "/local/target/folder",
     delete_mode="recycle",  # uses rsync --backup/--backup-dir
-    recycle_bin="~/.Trash",  # optional (defaults OS-specifically)
+    recycle_bin="~/.Trash",  # optional, a local folder (defaults OS-specifically)
 )
 ```
 
@@ -186,7 +186,8 @@ Automatically create directories when writing to nested paths:
 
 ```python
 # Create directories as needed when writing
-s = SshFiles(host="myserver", create_dirs=True)
+# (max_levels=None: at any depth; the default, 0, is the root folder only)
+s = SshFiles(host="myserver", create_dirs=True, max_levels=None)
 
 # This will create all necessary directories
 s["new/path/to/file.txt"] = b"content with auto-created directories"
@@ -246,7 +247,7 @@ directories automatically, at the moment you want to write in them
 
 ```python
 # Create a store with directory creation enabled
-s = SshFiles(host="myserver", create_dirs=True)
+s = SshFiles(host="myserver", create_dirs=True, max_levels=None)
 
 s["some_folder/that/did/not/exist/README.md"] = b"Write me!"
 ```
@@ -260,8 +261,10 @@ s = SshFiles(host="myserver", max_levels=2)
 # List files up to 2 levels deep
 files = list(s)  # [..., 'dir1/', 'dir1/dir2/', 'dir1/dir2/file.txt', ...]
 
-# You can still access deeper files directly
-deep_content = s["dir1/dir2/dir3/dir4/file.txt"]
+# Deeper files are out of its reach: reading or writing one is a KeyError.
+# Get to them through their folder, or with a store without the limit
+deep_content = s["dir1/dir2/"]["dir3/dir4/file.txt"]
+deep_content = SshFiles(host="myserver", max_levels=None)["dir1/dir2/dir3/dir4/file.txt"]
 ```
 
 ## License

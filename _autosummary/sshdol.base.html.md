@@ -70,10 +70,10 @@ Read-write interface to files on a remote SSH server.
 >>> s['file.txt'] = 'Hello, world!'
 ```
 
-Write to nested paths with directory creation
+Write to nested paths, as deep as `max_levels` allows, with directory creation
 
 ```pycon
->>> s = SshFiles(host="myserver", create_dirs=True)
+>>> s = SshFiles(host="myserver", create_dirs=True, max_levels=None)
 >>> s['dir1/dir2/file.txt'] = b'Nested content'
 ```
 
