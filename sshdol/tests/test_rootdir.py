@@ -77,7 +77,9 @@ def test_losing_a_creation_race_is_fine(admin_sftp, monkeypatch):
     assert calls and list(store) == []
 
 
-def test_rootdir_deleted_after_construction_lists_nothing_not_home(admin_sftp):
+def test_rootdir_deleted_after_construction_is_an_error_not_home(admin_sftp):
     store = SshFiles(host=SSH_TEST_HOST, rootdir=MISSING, create_dirs=True, max_levels=None)
     admin_sftp.rmdir(MISSING)
-    assert list(store) == [] and "py" not in store
+    with pytest.raises(FileNotFoundError):
+        list(store)
+    assert "py" not in store

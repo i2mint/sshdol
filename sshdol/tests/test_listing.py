@@ -1,0 +1,290 @@
+"""What the listing, its length and ``in`` say, and that a failure is not "nothing there".
+
+No SSH server needed: the "server" is a local folder. The SFTP calls and the remote commands
+are the real ones, run here."""
+
+import errno
+import os
+import posixpath
+import shutil
+import socket
+import subprocess
+import sys
+
+import paramiko
+import pytest
+
+from sshdol.base import SshFiles
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("find") is None,
+    reason="the stand-in server needs a POSIX shell and find",
+)
+
+
+class _Channel:
+    closed = False
+
+    def __init__(self, status=0):
+        self._status = status
+
+    def recv_exit_status(self):
+        return self._status
+
+
+class _Out:
+    def __init__(self, data, status):
+        self._data, self.channel = data, _Channel(status)
+
+    def read(self):
+        return self._data
+
+
+class _Server:
+    """Both the SSH client and its SFTP client, over a local folder."""
+
+    def __init__(self, root):
+        self.root = str(root)
+        self.up = True
+        self.commands = []
+        self.answer = None  # what a remote command gives, instead of running it
+        self.denied = set()  # paths that the server refuses to read
+
+    # -- the SSH client
+    def get_transport(self):
+        return self
+
+    def is_active(self):
+        return self.up
+
+    def get_channel(self):
+        return _Channel()
+
+    def exec_command(self, cmd):
+        if not self.up:
+            raise paramiko.SSHException("SSH session not active")
+        self.commands.append(cmd)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        if self.answer is None:
+            done = subprocess.run(["sh", "-c", cmd], capture_output=True)
+            data, status = done.stdout, done.returncode
+        else:
+            data, status = self.answer
+        return None, _Out(data, status), None
+
+    def close(self):
+        pass
+
+    # -- the SFTP client
+    def _local(self, path):
+        if not self.up:
+            raise OSError("Socket is closed")
+        path = posixpath.join(self.root, path)
+        if any(path == d or path.startswith(d + "/") for d in self.denied):
+            raise OSError(errno.EACCES, "Permission denied")
+        return path
+
+    def stat(self, path):
+        return paramiko.SFTPAttributes.from_stat(os.stat(self._local(path)))
+
+    def lstat(self, path):
+        return paramiko.SFTPAttributes.from_stat(os.lstat(self._local(path)))
+
+    def normalize(self, path):
+        return os.path.realpath(self._local(path), strict=True)
+
+    def readlink(self, path):
+        return os.readlink(self._local(path))
+
+    def listdir(self, path):
+        return [a.filename for a in self.listdir_attr(path)]
+
+    def listdir_attr(self, path):
+        folder = self._local(path)
+        return [
+            paramiko.SFTPAttributes.from_stat(os.lstat(os.path.join(folder, n)), n)
+            for n in sorted(os.listdir(folder))
+        ]
+
+    def file(self, path, mode):
+        return open(self._local(path), mode)
+
+    def remove(self, path):
+        os.remove(self._local(path))
+
+    def rmdir(self, path):
+        os.rmdir(self._local(path))
+
+
+def _store(root, **options):
+    server = _Server(root)
+    s = SshFiles.__new__(SshFiles)
+    s.__dict__.update(
+        _allow_escape=False,
+        _create_dirs=False,
+        _strict_contains=False,
+        _include_hidden=False,
+        _include_directories=True,
+        _dir_access=True,
+        _encoding=None,
+        _max_levels=None,
+        _conn_host="example.invalid",
+        rootdir=str(root),
+        _ssh=server,
+        _sftp=server,
+    )
+    s.__dict__.update({f"_{name}": value for name, value in options.items()})
+    return s, server
+
+
+NO_GNU_FIND = (b"", 1)
+
+
+@pytest.fixture
+def root(tmp_path):
+    root = tmp_path / "root"
+    (root / "d" / "e").mkdir(parents=True)
+    (root / "a.txt").write_bytes(b"a")
+    (root / "d" / "b.txt").write_bytes(b"b")
+    (root / "d" / "e" / "c.txt").write_bytes(b"c")
+    (root / ".hidden").mkdir()
+    (root / ".hidden" / "x").write_bytes(b"x")
+    return root
+
+
+@pytest.fixture
+def root_with_links(root):
+    (root / "to_file").symlink_to("a.txt")
+    (root / "to_dir").symlink_to("d")
+    (root / "d" / "to_dir").symlink_to("e")
+    (root / "to_nothing").symlink_to("gone")
+    return root
+
+
+EXPECTED = {
+    0: {"a.txt", "d/"},
+    1: {"a.txt", "d/", "d/b.txt", "d/e/"},
+    None: {"a.txt", "d/", "d/b.txt", "d/e/", "d/e/c.txt"},
+}
+
+
+@pytest.mark.parametrize("max_levels", [0, 1, None])
+@pytest.mark.parametrize("answer", [None, NO_GNU_FIND, paramiko.SSHException("refused")])
+def test_same_listing_with_and_without_gnu_find(root, max_levels, answer):
+    s, server = _store(root, max_levels=max_levels)
+    server.answer = answer
+    assert sorted(s) == sorted(EXPECTED[max_levels])
+    assert len(s) == len(EXPECTED[max_levels])
+
+
+@pytest.mark.parametrize("answer", [None, NO_GNU_FIND])
+@pytest.mark.parametrize("include_hidden", [False, True])
+@pytest.mark.parametrize("include_directories", [False, True])
+@pytest.mark.parametrize("max_levels", [0, 1, None])
+def test_length_counts_what_is_listed(
+    root_with_links, max_levels, include_directories, include_hidden, answer
+):
+    s, server = _store(
+        root_with_links,
+        max_levels=max_levels,
+        include_directories=include_directories,
+        include_hidden=include_hidden,
+    )
+    server.answer = answer
+    keys = list(s)
+    assert len(s) == len(keys) == len(set(keys))
+    assert all(k in s for k in keys if k != "to_nothing")
+
+
+@pytest.mark.parametrize("answer", [None, NO_GNU_FIND])
+@pytest.mark.parametrize("max_levels", [0, None])
+def test_a_link_to_a_folder_is_a_folder_at_every_depth(
+    root_with_links, max_levels, answer
+):
+    s, server = _store(root_with_links, max_levels=max_levels)
+    server.answer = answer
+    keys = set(s)
+    assert {"to_file", "to_dir/", "to_nothing"} <= keys
+    assert "to_dir" not in keys and "to_dir/b.txt" not in keys  # listed, not entered
+    assert ("d/to_dir/" in keys) == (max_levels is None)
+
+
+@pytest.mark.parametrize("max_levels", [0, None])
+@pytest.mark.parametrize("ask", [list, len, lambda s: "a.txt" in s, lambda s: s.get("a.txt")])
+@pytest.mark.parametrize("allow_escape", [False, True])
+def test_a_lost_connection_is_an_error(root, max_levels, ask, allow_escape):
+    s, server = _store(root, max_levels=max_levels, allow_escape=allow_escape)
+    server.up = False
+    with pytest.raises((OSError, paramiko.SSHException)):
+        ask(s)
+
+
+def test_a_delete_over_a_lost_connection_does_not_say_that_the_key_is_missing(root):
+    s, server = _store(root)
+    server.up = False
+    with pytest.raises(ConnectionError):
+        s.pop("a.txt", None)
+
+
+@pytest.mark.parametrize("max_levels", [0, None])
+@pytest.mark.parametrize("ask", [list, len])
+def test_a_root_that_cannot_be_read_is_an_error(root, max_levels, ask):
+    s, server = _store(root, max_levels=max_levels)
+    server.answer, server.denied = NO_GNU_FIND, {str(root)}
+    with pytest.raises(PermissionError):
+        ask(s)
+
+
+@pytest.mark.parametrize("max_levels", [0, None])
+def test_a_root_removed_since_is_an_error(root, max_levels):
+    s, _ = _store(root, max_levels=max_levels)
+    shutil.rmtree(root)
+    with pytest.raises(FileNotFoundError):
+        list(s)
+    assert "a.txt" not in s
+
+
+def test_an_empty_folder_is_empty(tmp_path):
+    s, _ = _store(tmp_path)
+    assert list(s) == [] and len(s) == 0
+
+
+def test_a_listing_that_stops_part_way_is_an_error(root):
+    s, server = _store(root)
+    for status in (137, -1):  # killed; no status, as when the connection drops
+        server.answer = (b"f\ta.txt\n", status)
+        with pytest.raises(OSError, match="part-way"):
+            list(s)
+        with pytest.raises(OSError, match="part-way"):
+            len(s)
+
+
+def test_a_sub_folder_that_cannot_be_read_is_listed_with_a_warning(root):
+    s, server = _store(root)
+    server.answer = (b"f\ta.txt\nd\td\n", 1)  # GNU find goes on, and exits with 1
+    with pytest.warns(UserWarning, match="could be read"):
+        assert list(s) == ["a.txt", "d/"]
+    server.answer, server.denied = NO_GNU_FIND, {str(root / "d")}
+    with pytest.warns(UserWarning, match="'d'"):
+        assert list(s) == ["a.txt", "d/"]
+
+
+def test_contains_does_not_answer_for_a_folder_it_may_not_search(root):
+    s, server = _store(root)
+    server.denied = {str(root / "d")}
+    with pytest.raises(PermissionError):
+        "d/b.txt" in s
+    assert "nothing.txt" not in s and "a.txt" in s
+
+
+def test_a_folder_that_cannot_be_listed_is_not_deleted(root, monkeypatch):
+    s, server = _store(root)
+
+    def timed_out(path):
+        raise socket.timeout("timed out")
+
+    monkeypatch.setattr(server, "listdir_attr", timed_out)
+    with pytest.raises(KeyError, match="timed out"):
+        del s["d"]
+    assert (root / "d").is_dir()
