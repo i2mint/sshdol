@@ -910,9 +910,7 @@ class SshFilesReader(Mapping):
         Return the number of entries that iteration yields.
         """
         return sum(
-            1
-            for _, is_dir in self._walk()
-            if not is_dir or self._include_directories
+            1 for _, is_dir in self._walk() if not is_dir or self._include_directories
         )
 
     def __contains__(self, k):
