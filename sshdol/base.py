@@ -29,6 +29,7 @@ import stat
 import subprocess
 import shutil
 import sys
+import warnings
 import paramiko
 from functools import lru_cache
 import posixpath
@@ -112,6 +113,8 @@ _LINK_FOLLOWING_RSYNC_ARGS = (
     "-k",
     "--copy-dirlinks",
 )
+MAX_NAME_BYTES = 255  # of one name in a path, on the usual file systems
+MAX_PATH_BYTES = 4096  # of a whole path, its end mark included (Linux; less elsewhere)
 MAX_SYMLINK_HOPS = 40  # same order as the kernel's ELOOP limit
 
 
@@ -575,8 +578,9 @@ class SshFilesReader(Mapping):
             raise KeyError(f"Too many levels of symbolic links: {path}")
         try:
             return self._sftp.normalize(path)
-        except OSError:
-            pass  # not (fully) existing: resolve the parent, then look at the last name
+        except OSError as e:
+            self._raise_if_disconnected(e)
+            # not (fully) existing: resolve the parent, then look at the last name
         parent, _, name = path.rstrip("/").rpartition("/")
         if name in ("", ".", ".."):
             raise KeyError(f"Cannot resolve path through a missing directory: {path}")
@@ -586,7 +590,8 @@ class SshFilesReader(Mapping):
         candidate = posixpath.join(real_parent, name)
         try:
             is_link = stat.S_ISLNK(self._sftp.lstat(candidate).st_mode)
-        except OSError:
+        except OSError as e:
+            self._raise_if_disconnected(e)
             return candidate  # really absent
         if is_link:  # dangling (else normalize would have succeeded): follow its target
             target = posixpath.join(real_parent, self._sftp.readlink(candidate))
@@ -616,97 +621,193 @@ class SshFilesReader(Mapping):
             )
         return path
 
+    def _raise_if_disconnected(self, error):
+        """Raise ``ConnectionError`` if ``error`` comes from a lost connection.
+
+        paramiko raises an ``OSError`` both when the server answers "no" and when the
+        connection is gone; only the first one says anything about the files.
+        """
+        ssh = getattr(self, "_ssh", None)
+        if ssh is None:  # not made by ``__init__``: nothing to ask
+            return
+        transport = ssh.get_transport()
+        if (
+            transport is None
+            or not transport.is_active()
+            or self._sftp.get_channel().closed
+        ):
+            raise ConnectionError(
+                f"The SSH connection to {self._conn_host} is lost: {error}"
+            ) from error
+
     def _is_dir(self, path):
-        """Check if a path is a directory"""
+        """Check if a path is a directory (a link to one counts)"""
         try:
             attr = self._sftp.stat(path)
             return stat.S_ISDIR(attr.st_mode)
-        except OSError:
+        except OSError as e:
+            self._raise_if_disconnected(e)
             return False
 
     def _path_exists(self, path):
-        """Check if a path exists (uses a single remote exec for efficiency)."""
-        try:
-            # Use a remote shell to test existence relative to rootdir
-            quoted_root = shlex.quote(self.rootdir)
-            quoted_path = shlex.quote(normalize_path(path))
-            cmd = (
-                f"cd -P -- {quoted_root} 2>/dev/null || exit 1; "
-                f"if [ -e {quoted_path} ]; then echo 0; else echo 1; fi"
-            )
-            stdin, stdout, stderr = self._ssh.exec_command(cmd)
-            exit_code_str = stdout.read().decode().strip()
-            return exit_code_str == "0"
-        except Exception:
+        """Check if a path exists. ``False`` is the server's "no such file"; any other
+        failure (a lost connection, a folder that may not be searched) is raised."""
+        path = normalize_path(path)
+        if not path:
             return False
+        try:
+            self._sftp.stat(path)
+            return True
+        except (FileNotFoundError, UnicodeEncodeError):  # paths are sent as UTF-8
+            return False
+        except OSError:
+            # no file can have a path too long; the server only says "bad message"
+            if self._is_too_long(path) or self._is_too_long(self._target(path)):
+                return False
+            raise
+
+    def _is_too_long(self, path):
+        whole_path = f"{self._sftp.getcwd() or ''}/{path}"
+        return len(whole_path.encode()) >= MAX_PATH_BYTES or any(
+            len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")
+        )
+
+    def _target(self, path):
+        """The target of the link ``path``, ``""`` if there is none to be had"""
+        try:
+            return self._sftp.readlink(path) or ""
+        except (OSError, UnicodeDecodeError):
+            return ""
 
     def _list_directory(self, path="."):
-        """List files and directories in the specified path"""
+        """``(name, attributes)`` of each entry of a directory; a failure is raised."""
         try:
-            entries = self._sftp.listdir(path)
-            if not self._include_hidden:
-                entries = [e for e in entries if not e.startswith(".")]
-            return entries
-        except Exception as e:
-            print(f"Warning: Error listing directory {path}: {e}")
+            entries = self._sftp.listdir_attr(path)
+        except UnicodeDecodeError as e:  # paramiko gives none of them then
+            raise OSError(f"A name in {path!r} is not UTF-8: {e}") from e
+        return [
+            (entry.filename, entry)
+            for entry in entries
+            if self._include_hidden or not entry.filename.startswith(".")
+        ]
+
+    def _walk(self):
+        """Yield ``(path, is_dir)`` of the entries up to ``max_levels`` deep.
+
+        A link counts as what it points to, and is not entered. Below the first level one
+        remote ``find`` does the work where it can, else SFTP.
+
+        Raises when the listing could not be made, or stopped part-way. A *sub*-folder that
+        the server does not let us read is yielded without its contents, with a warning.
+        """
+        if self._max_levels != 0:
+            entries = self._find()
+            if entries:
+                for kind, _, path in entries:
+                    yield path, kind == "d"
+                return
+        yield from self._walk_sftp()
+
+    def _find(self):
+        """The entries, as ``(kind, tab, path)``, of one remote GNU ``find -printf``.
+
+        They end with a NUL, which no path can have, and so does what the login prints first.
+
+        None at all may be an empty folder, but also a server without GNU ``find`` or
+        without a shell, or a folder that cannot be read: the caller asks SFTP, which knows.
+        """
+        maxdepth_clause = (
+            f"-maxdepth {self._max_levels + 1} " if self._max_levels is not None else ""
+        )
+        prune_hidden = (
+            "\\( -path './.*' -o -path '*/.*' \\) -prune -o "
+            if not self._include_hidden
+            else ""
+        )
+        cmd = (
+            f"cd -P -- {shlex.quote(self.rootdir)} 2>/dev/null || exit 1; "
+            f"printf '\\0'; find . -mindepth 1 {maxdepth_clause}{prune_hidden}-printf '%Y\\t%P\\0' "
+            "2>/dev/null"
+        )
+        try:
+            stdin, stdout, _ = self._ssh.exec_command(cmd)
+            stdin.close()  # an account that may only use SFTP waits for its end
+            output = stdout.read()
+            status = stdout.channel.recv_exit_status()
+        except paramiko.SSHException:  # e.g. an account that may only use SFTP
             return []
-
-    def _walk_directory(self, path=".", current_level=0, max_levels=None):
-        """
-        Recursively walk a directory and yield entries with their paths using a
-        single remote command when possible to minimize SFTP chatter.
-
-        Yields:
-            tuple: (path, is_dir) for each entry, relative to the current rootdir
-        """
-        # Fallback to original SFTP-based approach only for the trivial case of max_levels == 0
-        if max_levels == 0:
+        except AttributeError as e:  # paramiko's, when the client was closed here
+            self._raise_if_disconnected(e)
+            raise
+        entries, all_read = [], True
+        for record in output.split(b"\0")[1:]:
             try:
-                entries = self._list_directory(path)
-                for entry in entries:
-                    entry_path = f"{path}/{entry}" if path != "." else entry
-                    yield entry_path, self._is_dir(entry_path)
-            except Exception as e:
-                print(f"Warning: Error walking directory {path}: {e}")
-            return
+                entry = record.decode().partition("\t")
+            except UnicodeDecodeError:  # paramiko could not ask for it either
+                all_read = False
+                continue
+            if entry[1]:
+                entries.append(entry)
+        if entries and status not in (0, 1):
+            raise OSError(
+                f"The listing of {self.rootdir!r} stopped part-way (exit status {status})"
+            )
+        # with status 1, find went on after an entry that it could not read
+        if entries and (status == 1 or not all_read):
+            self._warn_unread(self.rootdir)
+        return entries
 
-        # Build a single 'find' command on the remote to list files/dirs
-        try:
-            quoted_root = shlex.quote(self.rootdir)
-            # Depth mapping: entries at depth 1 correspond to children of '.'
-            maxdepth_clause = (
-                f"-maxdepth {max_levels + 1} " if max_levels is not None else ""
-            )
-            # Prune hidden files/dirs if needed
-            prune_hidden = (
-                "\\( -path './.*' -o -path '*/.*' \\) -prune -o "
-                if not self._include_hidden
-                else ""
-            )
-            # Use -printf to get type and relative path (%P removes leading ./)
-            find_cmd = (
-                f"find . -mindepth 1 {maxdepth_clause}{prune_hidden}-printf '%y\t%P\n'"
-            )
-            cmd = f"set -e; cd -P -- {quoted_root} 2>/dev/null || exit 1; {find_cmd}"
-            stdin, stdout, stderr = self._ssh.exec_command(cmd)
-            data = stdout.read()
-            text = (
-                data.decode(errors="ignore")
-                if isinstance(data, (bytes, bytearray))
-                else str(data)
-            )
-            for line in text.splitlines():
-                line = line.rstrip("\n")
-                if not line:
-                    continue
+    def _walk_sftp(self, path="", level=0):
+        """``_walk`` with one SFTP request per folder."""
+        # with "/.", a folder that may be read but not searched is refused, not empty
+        for name, attr in self._list_directory(f"{path}/." if path else "."):
+            entry_path = f"{path}/{name}" if path else name
+            mode = attr.st_mode or 0  # None if the server does not send it
+            if not stat.S_IFMT(mode):  # it may leave the kind out of a listing
+                mode = self._mode_of(self._sftp.lstat, entry_path)
+            is_real_dir = stat.S_ISDIR(mode)
+            if stat.S_ISLNK(mode):
+                mode = self._mode_of_target(entry_path)
+            yield entry_path, stat.S_ISDIR(mode)
+            if is_real_dir and (self._max_levels is None or level < self._max_levels):
                 try:
-                    ftype, relpath = line.split("\t", 1)
-                except ValueError:
-                    continue
-                is_dir = ftype == "d"
-                yield relpath, is_dir
-        except Exception as e:
-            print(f"Warning: Error walking directory using exec_command: {e}")
+                    yield from self._walk_sftp(entry_path, level + 1)
+                except PermissionError:
+                    self._warn_unread(entry_path)
+                except FileNotFoundError:
+                    pass  # removed since its parent was listed
+
+    @staticmethod
+    def _mode_of(ask, path):
+        """The mode that ``ask`` (``stat`` or ``lstat``) gives, 0 where there is nothing to
+        see: removed since, a link to nothing, or refused. Any other failure is raised."""
+        try:
+            return ask(path).st_mode or 0
+        except (FileNotFoundError, PermissionError):
+            return 0
+
+    def _mode_of_target(self, path):
+        """The mode of what the link ``path`` leads to, 0 if it can't be followed. Only the
+        link is at fault then (a loop, a target too long), so the listing goes on."""
+        try:
+            return self._mode_of(self._sftp.stat, path)
+        except TimeoutError:
+            raise
+        except OSError as e:
+            self._raise_if_disconnected(e)
+            warnings.warn(
+                f"The link {path!r} could not be followed on the server ({e}): it is "
+                "listed as a file",
+                stacklevel=3,
+            )
+            return 0
+
+    @staticmethod
+    def _warn_unread(path):
+        warnings.warn(
+            f"Not all of {path!r} could be read on the server: the listing leaves that out",
+            stacklevel=3,
+        )
 
     def _check_path_depth(self, path):
         """
@@ -777,30 +878,6 @@ class SshFilesReader(Mapping):
         if is_dir and not self._dir_access:
             raise KeyError(f"Directory access is disabled: {path}")
 
-        # If the key contains slashes, it might be a nested path
-        if "/" in path:
-            dir_part, file_part = split_path(path)
-
-            # Check if directory part exists
-            if dir_part and not self._path_exists(dir_part):
-                raise KeyError(f"Directory part does not exist: {dir_part}")
-
-            # Check if the whole path is a directory
-            if is_dir:
-                return self._subdir_store(path)
-
-            # Try to open as a file
-            try:
-                with self._sftp.file(path, "rb") as f:
-                    content = f.read()
-                    # If encoding is specified, decode the bytes to string
-                    if self._encoding is not None:
-                        content = content.decode(self._encoding)
-                    return content
-            except Exception as e:
-                raise KeyError(f"Error reading file {k}: {str(e)}")
-
-        # Handle direct directory or file access (no slashes)
         if is_dir:
             return self._subdir_store(path)
 
@@ -813,80 +890,43 @@ class SshFilesReader(Mapping):
                     content = content.decode(self._encoding)
                 return content
         except Exception as e:
+            self._raise_if_disconnected(e)
             raise KeyError(f"Error reading file {k}: {str(e)}")
 
     def __iter__(self):
         """
         Iterate over files and subdirectories recursively based on max_levels.
         Respects include_directories setting to control whether directories are yielded.
+        Raises (``OSError``) if the server cannot be asked or the folder cannot be read.
         """
-        max_levels = self._max_levels
-
-        if max_levels == 0:
-            # Single-level listing can remain SFTP-based for simplicity
-            entries = self._list_directory(".")
-            for entry in entries:
-                if self._is_dir(entry):
-                    if self._include_directories:
-                        yield f"{entry}/"
-                else:
-                    yield entry
-            return
-
-        # Recursive/Unlimited: use single remote 'find' for efficiency
-        seen = set()
-        for path, is_dir in self._walk_directory(".", 0, max_levels):
-            if is_dir:
-                if self._include_directories:
-                    key = f"{path}/"
-                    if key not in seen:
-                        seen.add(key)
-                        yield key
-            else:
-                if path not in seen:
-                    seen.add(path)
-                    yield path
+        for path, is_dir in self._walk():
+            if not is_dir:
+                yield path
+            elif self._include_directories:
+                yield f"{path}/"
 
     def __len__(self):
         """
-        Return the number of entries up to max_levels deep.
+        Return the number of entries that iteration yields.
         """
-        try:
-            # Use remote count via find to avoid streaming all results back
-            quoted_root = shlex.quote(self.rootdir)
-            max_levels = self._max_levels
-            maxdepth_clause = (
-                f"-maxdepth {max_levels + 1} " if max_levels is not None else ""
-            )
-            prune_hidden = (
-                "\\( -path './.*' -o -path '*/.*' \\) -prune -o "
-                if not self._include_hidden
-                else ""
-            )
-            if self._include_directories:
-                type_clause = "\\( -type f -o -type d \\)"
-            else:
-                type_clause = "-type f"
-            find_cmd = f"find . -mindepth 1 {maxdepth_clause}{prune_hidden}{type_clause} -print | wc -l"
-            cmd = f"set -e; cd -P -- {quoted_root} 2>/dev/null || exit 1; {find_cmd}"
-            stdin, stdout, stderr = self._ssh.exec_command(cmd)
-            out = stdout.read().decode().strip()
-            return int(out) if out.isdigit() else 0
-        except Exception:
-            # Fallback to iterating if remote counting fails
-            return sum(1 for _ in self)
+        return sum(
+            1
+            for _, is_dir in self._walk()
+            if not is_dir or self._include_directories
+        )
 
     def __contains__(self, k):
         """
         Check if a file or directory exists.
         Supports path-based keys with slashes for nested files.
         Respects max_levels constraint based on strict_contains setting.
+        Raises (``OSError``) when the server does not say whether the key exists.
 
         See https://github.com/i2mint/sshdol/issues/1#issuecomment-2714508482
         """
         try:
             path = self._confined_path(k)
-        except KeyError:
+        except (KeyError, UnicodeEncodeError):  # paths are sent as UTF-8
             return False
 
         # Check if path exceeds allowed depth
@@ -898,7 +938,6 @@ class SshFilesReader(Mapping):
             # In non-strict mode, just return False for paths beyond max_levels
             return False
 
-        # For direct contains check, use efficient remote existence test
         return self._path_exists(path)
 
     def __del__(self):
@@ -989,7 +1028,8 @@ class SshFiles(SshFilesReader, MutableMapping):
                 return True
             else:
                 raise KeyError(f"Path exists but is not a directory: {dir_path}")
-        except OSError:
+        except OSError as e:
+            self._raise_if_disconnected(e)
             # Directory doesn't exist, create it if allowed
             if not self._create_dirs:
                 raise KeyError(
@@ -1006,6 +1046,7 @@ class SshFiles(SshFilesReader, MutableMapping):
                 self._sftp.mkdir(dir_path)
                 return True
             except Exception as e:
+                self._raise_if_disconnected(e)
                 raise KeyError(f"Failed to create directory {dir_path}: {str(e)}")
 
     def __setitem__(self, k, v):
@@ -1043,6 +1084,7 @@ class SshFiles(SshFilesReader, MutableMapping):
             with self._sftp.file(path, "wb") as f:
                 f.write(v)
         except Exception as e:
+            self._raise_if_disconnected(e)
             raise KeyError(f"Error writing to file {k}: {str(e)}")
 
     def __delitem__(self, k):
@@ -1053,7 +1095,8 @@ class SshFiles(SshFilesReader, MutableMapping):
 
         try:
             is_link = stat.S_ISLNK(self._sftp.lstat(path).st_mode)
-        except OSError:
+        except OSError as e:
+            self._raise_if_disconnected(e)
             raise KeyError(k)
 
         try:
@@ -1062,7 +1105,10 @@ class SshFiles(SshFilesReader, MutableMapping):
             # Check if it's a directory
             elif self._is_dir(path):
                 # Check if it's empty
-                entries = self._list_directory(path)
+                try:
+                    entries = self._list_directory(path)
+                except PermissionError:
+                    entries = []  # rmdir itself refuses a folder that is not empty
                 if entries:
                     raise KeyError(f"Cannot delete non-empty directory: {path}")
                 self._sftp.rmdir(path)
@@ -1071,6 +1117,7 @@ class SshFiles(SshFilesReader, MutableMapping):
         except Exception as e:
             if isinstance(e, KeyError):
                 raise
+            self._raise_if_disconnected(e)
             raise KeyError(f"Error deleting {k}: {str(e)}")
 
     def _mkdir_path(self, path, *, exist_ok=False):
@@ -1082,7 +1129,11 @@ class SshFiles(SshFilesReader, MutableMapping):
         path = self._confined_path(path)
 
         # Check if directory already exists
-        if self._path_exists(path):
+        try:
+            exists = self._path_exists(path)
+        except PermissionError as e:
+            raise KeyError(f"Failed to create directory {path}: {str(e)}")
+        if exists:
             if self._is_dir(path):
                 if not exist_ok:
                     raise KeyError(f"Directory already exists: {path}")
@@ -1098,6 +1149,7 @@ class SshFiles(SshFilesReader, MutableMapping):
             try:
                 self._sftp.mkdir(path)
             except Exception as e:
+                self._raise_if_disconnected(e)
                 raise KeyError(f"Failed to create directory {path}: {str(e)}")
         return path
 
