@@ -267,7 +267,9 @@ files = list(s)  # [..., 'dir1/', 'dir1/dir2/', 'dir1/dir2/file.txt', ...]
 # Deeper files are out of its reach: reading or writing one is a KeyError.
 # Get to them through their folder, or with a store without the limit
 deep_content = s["dir1/dir2/"]["dir3/dir4/file.txt"]
-deep_content = SshFiles(host="myserver", max_levels=None)["dir1/dir2/dir3/dir4/file.txt"]
+deep_content = SshFiles(host="myserver", max_levels=None)[
+    "dir1/dir2/dir3/dir4/file.txt"
+]
 ```
 
 ## License
