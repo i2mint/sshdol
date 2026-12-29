@@ -345,6 +345,16 @@ def local_rsync_version() -> tuple[int, ...]:
     return _rsync_version_cache
 
 
+def _protect_if_inside(recycle_bin: str, target: str) -> list[str]:
+    """The rsync arguments that keep ``recycle_bin`` out of the deletions in ``target``"""
+    inside = os.path.relpath(os.path.realpath(recycle_bin), os.path.realpath(target))
+    if inside == os.curdir or inside.split(os.sep)[0] == os.pardir:
+        return []
+    if _RSYNC_GLOB.search(inside):  # only then is a backslash an escape
+        inside = re.sub(r"([\\*?\[])", r"\\\1", inside)
+    return [f"--filter=protect /{inside}"]
+
+
 class SshFilesReader(Mapping):
     """
     Read-only interface to files on a remote SSH server.
@@ -966,9 +976,9 @@ class SshFiles(SshFilesReader, MutableMapping):
         >>> s = SshFiles(host="myserver", encoding="utf-8")  # doctest: +SKIP
         >>> s['file.txt'] = 'Hello, world!'  # doctest: +SKIP
 
-        Write to nested paths with directory creation
+        Write to nested paths, as deep as ``max_levels`` allows, with directory creation
 
-        >>> s = SshFiles(host="myserver", create_dirs=True)  # doctest: +SKIP
+        >>> s = SshFiles(host="myserver", create_dirs=True, max_levels=None)  # doctest: +SKIP
         >>> s['dir1/dir2/file.txt'] = b'Nested content'  # doctest: +SKIP
     """
 
@@ -1209,7 +1219,8 @@ class SshFiles(SshFilesReader, MutableMapping):
                 - 'during'  -> --delete-during
                 - 'recycle' -> move would-be deletions into recycle_bin using --backup/--backup-dir
                 If None, rsync uses its default timing when --delete is set.
-            recycle_bin: When delete_mode='recycle', directory to store deleted items.
+            recycle_bin: When delete_mode='recycle', local directory to store deleted items.
+                ``~`` is expanded, and a relative path is one from the current directory.
                 Defaults to the OS recycle location (macOS: ~/.Trash, Linux: ~/.local/share/Trash/files).
             compress: If True, use -z compression.
             extra_args: Additional rsync args (list of strings) to append. Unless the
@@ -1259,8 +1270,11 @@ class SshFiles(SshFilesReader, MutableMapping):
         if delete_mode == "recycle":
             # Recycle implies deletion plus backup to recycle bin dir
             rsync_cmd.append("--delete")
+            # rsync does not expand "~", and reads a relative path from the target
+            recycle_bin = os.path.abspath(os.path.expanduser(recycle_bin))
             os.makedirs(recycle_bin, exist_ok=True)
             rsync_cmd += ["--backup", f"--backup-dir={recycle_bin}"]
+            rsync_cmd += _protect_if_inside(recycle_bin, target)
         elif delete_local_files_not_in_remote:
             rsync_cmd.append("--delete")
             if delete_mode:
@@ -1304,7 +1318,9 @@ class SshFiles(SshFilesReader, MutableMapping):
                     "-s"
                 )  # --protect-args: no remote-shell splitting (not for globs: above)
             remote_root += "/" + self._confined_path(subdir).rstrip("/")
-        remote_src = f"{self._conn_user}@{self._conn_host}:{remote_root}/"
+        # without a user, ssh takes the login name, as paramiko did for the connection
+        user = f"{self._conn_user}@" if self._conn_user else ""
+        remote_src = f"{user}{self._conn_host}:{remote_root}/"
         local_dst = os.path.join(target, "")
         rsync_cmd += [remote_src, local_dst]
 
