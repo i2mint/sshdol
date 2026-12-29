@@ -707,9 +707,7 @@ class SshFilesReader(Mapping):
             status = stdout.channel.recv_exit_status()
         except paramiko.SSHException:  # e.g. an account that may only use SFTP
             return []
-        lines = [
-            line.partition("\t") for line in text.splitlines() if "\t" in line
-        ]
+        lines = [line.partition("\t") for line in text.splitlines() if "\t" in line]
         if lines and status == 1:  # find went on after an entry that it could not read
             self._warn_unread(self.rootdir)
         elif lines and status != 0:

@@ -170,7 +170,9 @@ EXPECTED = {
 
 
 @pytest.mark.parametrize("max_levels", [0, 1, None])
-@pytest.mark.parametrize("answer", [None, NO_GNU_FIND, paramiko.SSHException("refused")])
+@pytest.mark.parametrize(
+    "answer", [None, NO_GNU_FIND, paramiko.SSHException("refused")]
+)
 def test_same_listing_with_and_without_gnu_find(root, max_levels, answer):
     s, server = _store(root, max_levels=max_levels)
     server.answer = answer
@@ -211,7 +213,9 @@ def test_a_link_to_a_folder_is_a_folder_at_every_depth(
 
 
 @pytest.mark.parametrize("max_levels", [0, None])
-@pytest.mark.parametrize("ask", [list, len, lambda s: "a.txt" in s, lambda s: s.get("a.txt")])
+@pytest.mark.parametrize(
+    "ask", [list, len, lambda s: "a.txt" in s, lambda s: s.get("a.txt")]
+)
 @pytest.mark.parametrize("allow_escape", [False, True])
 def test_a_lost_connection_is_an_error(root, max_levels, ask, allow_escape):
     s, server = _store(root, max_levels=max_levels, allow_escape=allow_escape)
