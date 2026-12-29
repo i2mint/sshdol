@@ -90,7 +90,19 @@ def test_what_is_removed_goes_to_the_recycle_bin(places, recycle_bin, where):
     assert not (places / "current" / "~").exists()
 
 
-NAMES = ["bin", "a/b in", "b*n", "b[i]n", "b?n", "b\\n", "b\\*", "b]\\n", "-b", "b\nn"]
+NAMES = [
+    "bin",
+    "a/b in",
+    "b*n",
+    "b[i]n",
+    "b?n",
+    "b\\n",
+    "b\\*",
+    "b]\\n",
+    "-b",
+    "b\nn",
+    "..b",
+]
 
 
 @pytest.mark.parametrize("also_remote", [False, True])
@@ -185,6 +197,11 @@ def test_what_cannot_be_a_recycle_bin_is_refused(places, monkeypatch, recycle_bi
     assert _files(target) == ["gone.txt"]
 
 
+def test_an_empty_recycle_bin_is_refused_wherever_the_call_is_made(places):
+    with pytest.raises(ValueError, match="recycle_bin is empty"):
+        _recycle(places, "")
+
+
 def test_a_refused_call_leaves_nothing_in_the_recycle_bin(places):
     with pytest.raises(ValueError, match="control characters"):
         _recycle(places, places / "bin", subdir="a\nb")
@@ -250,6 +267,69 @@ def test_folders_keep_their_mode_in_the_bin(places):
     _recycle(places, places / "bin")
     modes = {p.name: p.stat().st_mode & 0o777 for p in (places / "bin").iterdir()}
     assert modes == {"private": 0o700, "open": 0o755, "old": 0o755, "gone.txt": 0o644}
+
+
+def _another_group():
+    """A group, not the usual one, that a file may be given to here, if there is one"""
+    if os.geteuid() == 0:
+        return 12345
+    return next((g for g in os.getgroups() if g != os.getegid()), None)
+
+
+def test_folders_keep_their_group_in_the_bin(places):
+    if (group := _another_group()) is None:
+        pytest.skip("needs a second group")
+    folder = places / "target" / "d"
+    folder.mkdir()
+    (folder / "x").write_text("x")
+    os.chown(folder, -1, group)
+    folder.chmod(0o750)
+    _recycle(places, places / "bin")
+    found = (places / "bin" / "d").stat()
+    assert (found.st_gid, found.st_mode & 0o777) == (group, 0o750)
+
+
+def test_a_folder_whose_group_can_not_be_kept_is_for_its_owner_only(places):
+    (places / "target" / "d").mkdir()
+    (places / "target" / "d" / "x").write_text("x")
+    (places / "target" / "d").chmod(0o750)
+    with mock.patch.object(base.os, "chown", side_effect=PermissionError):
+        _recycle(places, places / "bin")
+    assert (places / "bin" / "d").stat().st_mode & 0o777 == 0o700
+    assert (places / "bin" / "d" / "x").read_text() == "x"
+
+
+def test_a_link_to_a_folder_is_filed_as_a_link(places):
+    incoming, recycle_bin, other = (places / n for n in ("incoming", "bin", "other"))
+    for folder in (incoming, recycle_bin, other):
+        folder.mkdir()
+    (other / "theirs").write_text("theirs")
+    (incoming / "link").symlink_to(other)
+    (incoming / "d").mkdir()
+    (incoming / "d" / "x").write_text("x")
+    (recycle_bin / "d").symlink_to(other)
+    _file_away(str(incoming), str(recycle_bin))
+    assert (recycle_bin / "link").is_symlink() and _files(other) == ["theirs"]
+    assert (recycle_bin / "d.2" / "x").read_text() == "x"
+
+
+def test_only_the_bin_is_kept_not_others_of_its_name(places):
+    (places / "target" / "a" / "bin").mkdir(parents=True)
+    (places / "target" / "a" / "bin" / "x").write_text("x")
+    _recycle(places, places / "target" / "bin")
+    assert _files(places / "target") == ["bin/a/bin/x", "bin/gone.txt", "kept.txt"]
+
+
+def test_a_target_that_is_a_link_to_a_folder_keeps_the_bin_inside(places):
+    (places / "link").symlink_to(places / "target")
+    for _ in range(2):
+        sync_to(
+            _store(places),
+            str(places / "link"),
+            delete_mode="recycle",
+            recycle_bin=str(places / "target" / "bin"),
+        )
+        assert _files(places / "target") == ["bin/gone.txt", "kept.txt"]
 
 
 @pytest.mark.parametrize("behind", [False, True])
