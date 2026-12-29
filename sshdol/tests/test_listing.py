@@ -467,18 +467,61 @@ def test_a_server_that_leaves_the_kind_out_of_its_listings(
     assert "d/" in list(s) and "to_dir/" in list(s)
 
 
-@pytest.mark.parametrize("error", [TimeoutError("timed out"), OSError("Failure")])
-def test_a_link_that_cannot_be_followed_for_another_reason(
-    root_with_links, monkeypatch, error
-):
+@pytest.mark.parametrize("max_levels", [0, None])
+def test_a_link_that_cannot_be_followed_does_not_stop_the_listing(root, max_levels):
+    (root / "note").symlink_to("y" * 300)
+    s, server = _store(root, max_levels=max_levels)
+    expected = sorted([*EXPECTED[max_levels], "note"])
+    server.answer = NO_GNU_FIND
+    with pytest.warns(UserWarning, match="'note' could not be followed"):
+        assert sorted(s) == expected
+    with pytest.warns(UserWarning, match="'note' could not be followed"):
+        assert len(s) == len(expected)
+    server.answer = None
+    if max_levels is None:
+        assert sorted(s) == expected
+
+
+def test_a_link_to_a_place_that_the_server_refuses_is_listed(root_with_links):
     s, server = _store(root_with_links, max_levels=0)
+    expected = {name.rstrip("/") for name in s}
+    server.stat = lambda path: _raise(PermissionError(errno.EACCES, "denied"))
+    assert {name.rstrip("/") for name in s} == expected
 
-    def fail(path):
-        raise error
 
-    monkeypatch.setattr(server, "stat", fail)
-    with pytest.raises(OSError, match=str(error)):
+def _raise(error):
+    raise error
+
+
+def test_no_answer_about_a_link_is_an_error(root_with_links):
+    s, server = _store(root_with_links, max_levels=0)
+    server.stat = lambda path: _raise(TimeoutError("timed out"))
+    with pytest.raises(TimeoutError):
         list(s)
+
+
+def test_a_name_that_cannot_be_sent_is_not_there(root):
+    s, server = _store(root, allow_escape=True)
+    server.stat = lambda path: path.encode() and _raise(FileNotFoundError())
+    assert "q\udcff" not in s
+
+
+def test_a_failure_under_a_long_folder_name_is_not_an_answer(root):
+    s, server = _store(root)
+    server.getcwd = lambda: "/" + "r" * 300
+    server.stat = lambda path: _raise(OSError("Failure"))
+    with pytest.raises(OSError, match="Failure"):
+        "a.txt" in s
+
+
+def test_a_client_closed_here_is_an_error(root):
+    s, server = _store(root)
+    server.get_transport = lambda: None
+    server.exec_command = lambda cmd: None.open_session()  # as paramiko does
+    with pytest.raises(ConnectionError):
+        list(s)
+    with pytest.raises(ConnectionError):
+        len(s)
 
 
 @pytest.fixture

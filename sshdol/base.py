@@ -658,13 +658,13 @@ class SshFilesReader(Mapping):
         try:
             self._sftp.stat(path)
             return True
-        except FileNotFoundError:
+        except (FileNotFoundError, UnicodeEncodeError):  # paths are sent as UTF-8
             return False
         except OSError:
             # no file can have such a path; the server only says "bad message"
-            whole_path = f"{self._sftp.getcwd() or ''}/{path}".encode()
-            if len(whole_path) >= MAX_PATH_BYTES or any(
-                len(name) > MAX_NAME_BYTES for name in whole_path.split(b"/")
+            whole_path = f"{self._sftp.getcwd() or ''}/{path}"
+            if len(whole_path.encode()) >= MAX_PATH_BYTES or any(
+                len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")
             ):
                 return False
             raise
@@ -726,6 +726,9 @@ class SshFilesReader(Mapping):
             status = stdout.channel.recv_exit_status()
         except paramiko.SSHException:  # e.g. an account that may only use SFTP
             return []
+        except AttributeError as e:  # paramiko's, when the client was closed here
+            self._raise_if_disconnected(e)
+            raise
         entries, all_read = [], True
         for record in output.split(b"\0")[1:]:
             try:
@@ -754,7 +757,7 @@ class SshFilesReader(Mapping):
                 mode = self._mode_of(self._sftp.lstat, entry_path)
             is_real_dir = stat.S_ISDIR(mode)
             if stat.S_ISLNK(mode):
-                mode = self._mode_of(self._sftp.stat, entry_path)
+                mode = self._mode_of_target(entry_path)
             yield entry_path, stat.S_ISDIR(mode)
             if is_real_dir and (self._max_levels is None or level < self._max_levels):
                 try:
@@ -771,6 +774,22 @@ class SshFilesReader(Mapping):
         try:
             return ask(path).st_mode or 0
         except (FileNotFoundError, PermissionError):
+            return 0
+
+    def _mode_of_target(self, path):
+        """The mode of what the link ``path`` leads to, 0 if it can't be followed. Only the
+        link is at fault then (a loop, a target too long), so the listing goes on."""
+        try:
+            return self._mode_of(self._sftp.stat, path)
+        except TimeoutError:
+            raise
+        except OSError as e:
+            self._raise_if_disconnected(e)
+            warnings.warn(
+                f"The link {path!r} could not be followed on the server ({e}): it is "
+                "listed as a file",
+                stacklevel=3,
+            )
             return 0
 
     @staticmethod
