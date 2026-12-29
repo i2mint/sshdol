@@ -480,6 +480,7 @@ def test_a_link_that_cannot_be_followed_does_not_stop_the_listing(root, max_leve
     server.answer = None
     if max_levels is None:
         assert sorted(s) == expected
+    assert "note" not in s  # as for any link that leads to nothing
 
 
 def test_a_link_to_a_place_that_the_server_refuses_is_listed(root_with_links):
@@ -500,9 +501,14 @@ def test_no_answer_about_a_link_is_an_error(root_with_links):
         list(s)
 
 
-def test_a_name_that_cannot_be_sent_is_not_there(root):
-    s, server = _store(root, allow_escape=True)
-    server.stat = lambda path: path.encode() and _raise(FileNotFoundError())
+@pytest.mark.parametrize("allow_escape", [False, True])
+def test_a_name_that_cannot_be_sent_is_not_there(root, allow_escape):
+    s, server = _store(root, allow_escape=allow_escape)
+
+    def send(path):
+        raise FileNotFoundError(path.encode())
+
+    server.stat = server.lstat = server.normalize = send
     assert "q\udcff" not in s
 
 

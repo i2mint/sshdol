@@ -661,13 +661,23 @@ class SshFilesReader(Mapping):
         except (FileNotFoundError, UnicodeEncodeError):  # paths are sent as UTF-8
             return False
         except OSError:
-            # no file can have such a path; the server only says "bad message"
-            whole_path = f"{self._sftp.getcwd() or ''}/{path}"
-            if len(whole_path.encode()) >= MAX_PATH_BYTES or any(
-                len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")
-            ):
+            # no file can have a path too long; the server only says "bad message"
+            if self._is_too_long(path) or self._is_too_long(self._target(path)):
                 return False
             raise
+
+    def _is_too_long(self, path):
+        whole_path = f"{self._sftp.getcwd() or ''}/{path}"
+        return len(whole_path.encode()) >= MAX_PATH_BYTES or any(
+            len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")
+        )
+
+    def _target(self, path):
+        """The target of the link ``path``, ``""`` if there is none to be had"""
+        try:
+            return self._sftp.readlink(path) or ""
+        except (OSError, UnicodeDecodeError):
+            return ""
 
     def _list_directory(self, path="."):
         """``(name, attributes)`` of each entry of a directory; a failure is raised."""
@@ -916,7 +926,7 @@ class SshFilesReader(Mapping):
         """
         try:
             path = self._confined_path(k)
-        except KeyError:
+        except (KeyError, UnicodeEncodeError):  # paths are sent as UTF-8
             return False
 
         # Check if path exceeds allowed depth
