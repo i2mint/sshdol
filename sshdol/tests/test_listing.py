@@ -446,6 +446,31 @@ def test_a_path_too_long_to_exist_is_not_there(root):
     assert "/".join(["x" * 200] * 5) not in s
 
 
+@pytest.mark.parametrize(
+    "target",
+    [b"\xff" * 10, b"\xff" * 300, paramiko.SFTPError("a"), paramiko.SSHException("b")],
+    ids=["not UTF-8", "and too long", "SFTPError", "SSHException"],
+)
+def test_a_link_whose_target_cannot_be_read_as_text(root, monkeypatch, target):
+    s, server = _store(root, allow_escape=True)
+
+    def fail(path):
+        raise OSError("Bad message")
+
+    def readlink(path):
+        if isinstance(target, Exception):
+            raise target
+        return target
+
+    monkeypatch.setattr(server, "stat", fail)
+    monkeypatch.setattr(server, "readlink", readlink)
+    if target == b"\xff" * 300:
+        assert "link" not in s
+    else:
+        with pytest.raises(OSError, match="Bad message"):
+            "link" in s
+
+
 @pytest.mark.parametrize("kind_sent", [None, 0o755])
 def test_a_server_that_leaves_the_kind_out_of_its_listings(
     root_with_links, monkeypatch, kind_sent

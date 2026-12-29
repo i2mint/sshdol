@@ -348,35 +348,46 @@ def local_rsync_version() -> tuple[int, ...]:
 
 
 def _resolve_recycle_bin(recycle_bin: str, target: str) -> str:
-    """The absolute path of ``recycle_bin``: rsync does not expand ``~``, and reads a
-    relative path from the target, not from the current directory."""
+    """The real path of ``recycle_bin``: rsync does not expand ``~``, reads a relative path
+    from the target, not from the current directory, and may remove a link on the way."""
     if not os.fspath(recycle_bin):
         raise ValueError("recycle_bin is empty")
-    path = os.path.abspath(os.path.expanduser(recycle_bin))
-    if os.path.realpath(path) == os.path.realpath(target):
+    path = os.path.realpath(os.path.expanduser(recycle_bin))
+    if path == os.path.realpath(target):
         raise ValueError(f"recycle_bin is the target itself: {recycle_bin!r}")
     return path
 
 
 def _protect_if_inside(recycle_bin: str, target: str) -> list[str]:
     """The rsync arguments that keep ``recycle_bin`` out of the deletions in ``target``"""
-    inside = os.path.relpath(os.path.realpath(recycle_bin), os.path.realpath(target))
+    inside = os.path.relpath(recycle_bin, os.path.realpath(target))
     if inside.split(os.sep)[0] == os.pardir:
         return []
     inside = re.sub(r"([\\*?\[])", r"\\\1", inside)
     return [f"--filter=protect /{inside}/***"]
 
 
-def _free_path(folder: str, name: str, *, is_dir: bool = False) -> str:
-    """``folder/name``, numbered (``name.2.txt``) if something else is there."""
-    stem, extension = (name, "") if is_dir else os.path.splitext(name)
+def _reserve(folder: str, name: str, *, is_dir: bool = False) -> str:
+    """Make ``folder/name``, numbered (``name.2.txt``) if something else is there, so that
+    no other sync takes it. A folder that is there already is shared."""
+    stem, extension = os.path.splitext(name)
+    if is_dir or len(os.fsencode(extension)) > MAX_NAME_BYTES // 2:  # not one, then
+        stem, extension = name, ""
     path = os.path.join(folder, name)
     for number in itertools.count(2):
-        if not os.path.lexists(path):
+        try:
+            if is_dir:
+                os.mkdir(path, 0o700)
+            else:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             return path
-        if is_dir and os.path.isdir(path) and not os.path.islink(path):
-            return path
-        path = os.path.join(folder, f"{stem}.{number}{extension}")
+        except FileExistsError:
+            if is_dir and os.path.isdir(path) and not os.path.islink(path):
+                return path
+        end = f".{number}{extension}"
+        while len(os.fsencode(stem + end)) > MAX_NAME_BYTES:
+            stem = stem[:-1]
+        path = os.path.join(folder, stem + end)
 
 
 def _file_away(incoming: str, recycle_bin: str) -> None:
@@ -384,20 +395,26 @@ def _file_away(incoming: str, recycle_bin: str) -> None:
     what is there already, and remove ``incoming``. After an error, the rest is still in it.
     """
     places = {incoming: recycle_bin}
+    modes = {}  # of the folders made here: set last, for one may be read-only
     for folder, dirs, files in os.walk(incoming):
         place = places[folder]
-        os.makedirs(place, exist_ok=True)
+        was_there = {*os.listdir(place)}
         for name in dirs:
             path = os.path.join(folder, name)
             if os.path.islink(path):
                 files.append(name)
-            else:
-                os.chmod(path, 0o700)  # rsync gives it the mode of the original
-                places[path] = _free_path(place, name, is_dir=True)
+                continue
+            mode = stat.S_IMODE(os.lstat(path).st_mode)  # rsync gives it the original's
+            os.chmod(path, 0o700)
+            places[path] = _reserve(place, name, is_dir=True)
+            if os.path.basename(places[path]) not in was_there:
+                modes[places[path]] = mode | 0o700
         for name in files:
-            os.rename(os.path.join(folder, name), _free_path(place, name))
+            os.replace(os.path.join(folder, name), _reserve(place, name))
     for folder in reversed(places):
         os.rmdir(folder)
+    for path, mode in modes.items():
+        os.chmod(path, mode)
 
 
 class SshFilesReader(Mapping):
@@ -722,16 +739,18 @@ class SshFilesReader(Mapping):
             raise
 
     def _is_too_long(self, path):
-        whole_path = f"{self._sftp.getcwd() or ''}/{path}"
-        return len(whole_path.encode()) >= MAX_PATH_BYTES or any(
-            len(name.encode()) > MAX_NAME_BYTES for name in path.split("/")
+        path = os.fsencode(path)
+        whole_path = os.fsencode(self._sftp.getcwd() or "") + b"/" + path
+        return len(whole_path) >= MAX_PATH_BYTES or any(
+            len(name) > MAX_NAME_BYTES for name in path.split(b"/")
         )
 
     def _target(self, path):
-        """The target of the link ``path``, ``""`` if there is none to be had"""
+        """The target of the link ``path`` (bytes if it is not UTF-8), ``""`` if there is
+        none to be had"""
         try:
             return self._sftp.readlink(path) or ""
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, paramiko.SFTPError, paramiko.SSHException):
             return ""
 
     def _list_directory(self, path="."):
@@ -965,9 +984,7 @@ class SshFilesReader(Mapping):
         Return the number of entries that iteration yields.
         """
         return sum(
-            1
-            for _, is_dir in self._walk()
-            if not is_dir or self._include_directories
+            1 for _, is_dir in self._walk() if not is_dir or self._include_directories
         )
 
     def __contains__(self, k):
@@ -1267,6 +1284,8 @@ class SshFiles(SshFilesReader, MutableMapping):
             recycle_bin: When delete_mode='recycle', local directory to store deleted items.
                 ``~`` is expanded, and a relative path is one from the current directory.
                 Files keep their relative path, numbered if the bin has one there already.
+                rsync does not back up the links that ``--safe-links`` skips. A bin inside
+                ``target`` is kept by this mode only, not by another one that deletes.
                 Defaults to the OS recycle location (macOS: ~/.Trash, Linux: ~/.local/share/Trash/files).
             compress: If True, use -z compression.
             extra_args: Additional rsync args (list of strings) to append. Unless the
@@ -1370,7 +1389,7 @@ class SshFiles(SshFilesReader, MutableMapping):
             # not to the bin directly: rsync would overwrite what is there
             os.makedirs(recycle_bin, exist_ok=True)
             incoming = tempfile.mkdtemp(prefix=".sshdol-", dir=recycle_bin)
-            rsync_cmd.append(f"--backup-dir={incoming}")
+            rsync_cmd += [f"--backup-dir={incoming}", "--suffix="]
         rsync_cmd += [remote_src, local_dst]
 
         # Execute

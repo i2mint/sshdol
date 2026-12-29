@@ -2,12 +2,15 @@
 
 No SSH server needed: a small program named ``ssh``, first on the ``PATH``, stands in."""
 
+import multiprocessing
 import os
 import shutil
 import sys
+from unittest import mock
 
 import pytest
 
+from sshdol import base
 from sshdol.base import SshFiles, _file_away
 from sshdol.ops import sync_to
 
@@ -167,6 +170,7 @@ def test_a_folder_that_may_not_be_written_to_is_filed(places):
     (incoming / "d" / "e" / "x").write_text("x")
     (incoming / "d" / "e").chmod(0o500)
     (incoming / "d").chmod(0o500)
+    (places / "bin").mkdir()
     _file_away(str(incoming), str(places / "bin"))
     assert _files(places / "bin") == ["d/e/x"] and not incoming.exists()
 
@@ -194,3 +198,104 @@ def test_the_address_names_a_user_only_if_there_is_one(places, user):
     asked = (places / "ssh.log").read_text()
     assert "None" not in asked
     assert ("-l me example.invalid" in asked) == (user == "me")
+
+
+def test_a_number_given_to_a_file_is_not_the_name_of_a_folder(places):
+    target, recycle_bin = places / "target", places / "bin"
+    recycle_bin.mkdir()
+    (recycle_bin / "x").write_text("first")
+    (target / "x").write_text("second")
+    (target / "x.2").mkdir()
+    (target / "x.2" / "in").write_text("in a folder")
+    _recycle(places, recycle_bin)
+    found = {name: (recycle_bin / name).read_text() for name in _files(recycle_bin)}
+    assert sorted(found.values()) == ["first", "gone", "in a folder", "second"]
+    assert [p.name for p in recycle_bin.iterdir() if p.name.startswith(".")] == []
+
+
+def _file_away_many(folder, number, start):
+    start.wait(20)
+    for i in range(20):
+        incoming = folder / f"incoming-{number}-{i}"
+        (incoming / "d").mkdir(parents=True)
+        for name in ("a.txt", "b", "d/c"):
+            (incoming / name).write_text(f"{number} {i} {name}")
+        _file_away(str(incoming), str(folder / "bin"))
+
+
+def test_two_syncs_at_a_time_do_not_overwrite_each_other(places):
+    (places / "bin").mkdir()
+    context = multiprocessing.get_context("fork")
+    start = context.Barrier(4)
+    processes = [
+        context.Process(target=_file_away_many, args=(places, n, start))
+        for n in range(4)
+    ]
+    for p in processes:
+        p.start()
+    for p in processes:
+        p.join(60)
+    assert [p.exitcode for p in processes] == [0] * 4
+    found = [(places / "bin" / name).read_text() for name in _files(places / "bin")]
+    assert len(found) == len(set(found)) == 4 * 20 * 3
+
+
+def test_folders_keep_their_mode_in_the_bin(places):
+    (places / "bin" / "old").mkdir(parents=True)
+    (places / "bin" / "old").chmod(0o755)
+    for name, mode in (("private", 0o700), ("open", 0o755), ("old", 0o700)):
+        (places / "target" / name).mkdir()
+        (places / "target" / name / "x").write_text("x")
+        (places / "target" / name).chmod(mode)
+    _recycle(places, places / "bin")
+    modes = {p.name: p.stat().st_mode & 0o777 for p in (places / "bin").iterdir()}
+    assert modes == {"private": 0o700, "open": 0o755, "old": 0o755, "gone.txt": 0o644}
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_a_bin_reached_through_a_link_in_the_target(places, behind):
+    real = places / "real"
+    (real / "sub").mkdir(parents=True)
+    (places / "target" / "link").symlink_to(real)
+    _recycle(places, places / "target" / "link" / ("sub" if behind else ""))
+    assert (real / ("sub/gone.txt" if behind else "gone.txt")).read_text() == "gone"
+    assert _files(places / "target") == ["kept.txt"]
+
+
+def test_a_long_name_is_shortened_to_be_numbered(places):
+    names = ["n" * 251 + ".txt", "\u00e9" * 127, "a." + "e" * 253]
+    for text in ("first", "second", "third"):
+        for name in names:
+            (places / "target" / name).write_text(text)
+        _recycle(places, places / "bin")
+    found = [(places / "bin" / name).read_text() for name in _files(places / "bin")]
+    assert sorted(found) == sorted(["gone", *["first", "second", "third"] * 3])
+
+
+def test_a_suffix_among_the_extra_arguments_mixes_no_names(places):
+    (places / "target" / "x").write_text("a file")
+    (places / "target" / "x.bak").mkdir()
+    (places / "target" / "x.bak" / "f").write_text("in a folder")
+    _recycle(places, places / "bin", extra_args=["--suffix=.bak"])
+    found = [(places / "bin" / name).read_text() for name in _files(places / "bin")]
+    assert sorted(found) == ["a file", "gone", "in a folder"]
+
+
+def test_a_dangling_link_in_the_bin_is_not_overwritten(places):
+    (places / "bin").mkdir()
+    (places / "bin" / "gone.txt").symlink_to("nowhere")
+    _recycle(places, places / "bin")
+    assert (places / "bin" / "gone.txt").is_symlink()
+    assert (places / "bin" / "gone.2.txt").read_text() == "gone"
+    assert not (places / "bin" / "nowhere").exists()
+
+
+@pytest.mark.parametrize("given, expected", [(None, "login"), ("me", "me")])
+def test_the_user_is_the_one_that_the_connection_was_made_with(
+    monkeypatch, given, expected
+):
+    client = mock.MagicMock()
+    client.get_transport().get_username.return_value = "login"
+    monkeypatch.setattr(base.paramiko, "SSHClient", lambda: client)
+    store = SshFiles(url="example.invalid", user=given, password="x")
+    assert store._conn_user == expected
